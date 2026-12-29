@@ -11,14 +11,15 @@ void main() {
 `;
 
 /**
- * Real-time Multi-Layer Optical Remodeling Fragment Shader (DepthPop Optical Stack):
- * 1. Computes continuous physical metric depth D(x,y) in meters from AI-detected product regions
- *    plus local edge-aware chroma/luma refinement to prevent harsh cutout edges.
- * 2. Soft Depth Matte M(x,y) in [0, 1] via smoothstep(|D - d_focus|, dofTolerance).
- * 3. Layer 1: Variable Disc Bokeh (24-tap Golden-Angle Vogel spiral with specular highlight bloom).
- * 4. Layer 2: Background Dimming & Desaturation (Subject Pop) + optional cinematic color split.
- * 5. Layer 3: Rim Light & Micro-Contrast along depth gradient |grad D| + foreground unsharp mask.
- * 6. Split-View comparison line + optional Metric Depth False-Color Heatmap visualization.
+ * Real-time Cinema-Grade Optical Remodeling Fragment Shader (DepthPop Optical Stack v2):
+ * 1. Pixel-accurate Depth-Anything-V2 metric depth texture D(x,y) in meters (0.3m .. 3.0m)
+ *    with analytical super-ellipse fallback before neural inference completes.
+ * 2. True 3D depth-parallax displacement when generating dynamic video from static product photos.
+ * 3. Layer 1: 32-tap Golden-Angle Vogel Disk Bokeh with Foreground Anti-Bleed Suppression
+ *    (eliminates foreground halo bleeding into background) + Specular Highlight Bloom.
+ * 4. Layer 2: Subject Pop (background dimming, subtle desaturation, and warm/cool color split).
+ * 5. Layer 3: Pixel-silhouette Sobel Rim Light & foreground high-frequency micro-contrast.
+ * 6. Split-View comparison line + Turbo Depth Heatmap with crisp focal-plane contour.
  */
 const FRAGMENT_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -27,6 +28,9 @@ in vec2 v_uv;
 out vec4 outColor;
 
 uniform sampler2D u_tex;
+uniform sampler2D u_depthTex;
+uniform int u_hasDepthTex;
+
 uniform vec2 u_resolution;
 uniform float u_aspect;
 
@@ -44,26 +48,37 @@ uniform int u_regionCount;
 uniform vec4 u_regionsA[4];      // cx, cy, rx, ry
 uniform vec4 u_regionsB[4];      // cos(angle), sin(angle), depthMeters, unused
 uniform float u_bgDepth;         // background distance in meters
-uniform vec2 u_motionOffset;     // subtle camera sway offset for sample motion mode
+uniform vec2 u_motionOffset;     // 3D parallax dolly offset for still-to-video motion
 
 float luma(vec3 c) {
   return dot(c, vec3(0.299, 0.587, 0.114));
 }
 
-// Smooth minimum to blend product + hand depth regions organically
 float smin(float a, float b, float k) {
   float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
   return mix(b, a, h) - k * h * (1.0 - h);
 }
 
+// Convert normalized neural depth (1.0 = closest foreground, 0.0 = farthest background) to meters (0.3 .. 3.0)
+float normDepthToMeters(float normD) {
+  return 0.3 + (1.0 - clamp(normD, 0.0, 1.0)) * 2.7;
+}
+
+float metersToNormDepth(float meters) {
+  return 1.0 - clamp((meters - 0.3) / 2.7, 0.0, 1.0);
+}
+
 // Computes physical metric depth D(uv) in meters
 float computeMetricDepth(vec2 uv) {
+  if (u_hasDepthTex == 1) {
+    float normD = texture(u_depthTex, clamp(uv, 0.001, 0.999)).r;
+    return normDepthToMeters(normD);
+  }
+
   vec2 shifted = uv - u_motionOffset;
-  // Natural floor-to-ceiling perspective gradient in background
   float bgGrad = mix(u_bgDepth * 1.15, u_bgDepth * 0.85, clamp(shifted.y, 0.0, 1.0));
   float depth = bgGrad;
 
-  // Evaluate smooth signed distance field over foreground regions
   float minField = 10.0;
   float nearestDepth = bgGrad;
 
@@ -73,10 +88,8 @@ float computeMetricDepth(vec2 uv) {
     vec4 rB = u_regionsB[i];
 
     vec2 d = shifted - rA.xy;
-    // Rotate into region local frame
     vec2 rot = vec2(d.x * rB.x + d.y * rB.y, -d.x * rB.y + d.y * rB.x);
     vec2 q = abs(rot / max(rA.zw, vec2(0.01)));
-    // Super-ellipse (p=2.6) fits bottles, watches, shoes, cases far better than plain circles
     float dist = pow(pow(q.x, 2.6) + pow(q.y, 2.6), 1.0 / 2.6);
 
     if (dist < minField) {
@@ -85,7 +98,6 @@ float computeMetricDepth(vec2 uv) {
     minField = smin(minField, dist, 0.22);
   }
 
-  // Smooth transition from foreground subject plane to background plane
   float fgMask = 1.0 - smoothstep(0.74, 1.24, minField);
   depth = mix(bgGrad, nearestDepth, fgMask);
   return depth;
@@ -95,8 +107,10 @@ float computeMetricDepth(vec2 uv) {
 float computeDepthMatte(vec2 uv, out float metricD) {
   metricD = computeMetricDepth(uv);
   float delta = abs(metricD - u_focusDistance);
-  // Progressive optical CoC curve
-  float m = smoothstep(u_dofTolerance * 0.45, u_dofTolerance * 3.4, delta);
+  // Crisp focal plane with natural progressive Circle of Confusion (CoC) falloff
+  float inner = u_dofTolerance * (u_hasDepthTex == 1 ? 0.38 : 0.45);
+  float outer = u_dofTolerance * (u_hasDepthTex == 1 ? 2.85 : 3.4);
+  float m = smoothstep(inner, outer, delta);
   return clamp(m, 0.0, 1.0);
 }
 
@@ -113,11 +127,22 @@ vec3 depthToHeatmap(float d) {
 }
 
 void main() {
-  // Subtle motion transform for sample still-to-video preview
+  // Subtle overscan + true 3D depth-parallax dolly motion for still-to-video rendering
   vec2 sampleUv = v_uv;
   if (length(u_motionOffset) > 0.00001) {
-    sampleUv = (v_uv - 0.5) * 0.965 + 0.5 + u_motionOffset;
-    sampleUv = clamp(sampleUv, 0.001, 0.999);
+    if (u_hasDepthTex == 1) {
+      vec2 baseUv = (v_uv - 0.5) * 0.962 + 0.5;
+      float focusNorm = metersToNormDepth(u_focusDistance);
+      // 2-step iterative parallax relief mapping so foreground slides realistically over background
+      float d1 = texture(u_depthTex, clamp(baseUv, 0.002, 0.998)).r;
+      vec2 p1 = baseUv + (d1 - focusNorm) * u_motionOffset * 1.75;
+      float d2 = texture(u_depthTex, clamp(p1, 0.002, 0.998)).r;
+      sampleUv = baseUv + (0.5 * (d1 + d2) - focusNorm) * u_motionOffset * 1.75;
+      sampleUv = clamp(sampleUv, 0.002, 0.998);
+    } else {
+      sampleUv = (v_uv - 0.5) * 0.965 + 0.5 + u_motionOffset;
+      sampleUv = clamp(sampleUv, 0.001, 0.999);
+    }
   }
 
   vec3 orig = texture(u_tex, sampleUv).rgb;
@@ -133,65 +158,83 @@ void main() {
 
   if (u_showDepthMap == 1) {
     vec3 heat = depthToHeatmap(metricD);
-    // Highlight focal plane contour line
-    float focusBand = 1.0 - smoothstep(0.0, 0.055, abs(metricD - u_focusDistance));
-    vec3 vis = mix(orig * 0.35 + heat * 0.65, vec3(1.0, 0.92, 0.55), focusBand * 0.55);
+    // Crisp emerald focal-plane contour line
+    float focusBand = 1.0 - smoothstep(0.0, max(0.045, u_dofTolerance * 0.35), abs(metricD - u_focusDistance));
+    vec3 vis = mix(orig * 0.30 + heat * 0.70, vec3(0.22, 0.96, 0.68), focusBand * 0.65);
     outColor = vec4(vis, 1.0);
     return;
   }
 
-  // --- LAYER 1: Variable Optical Disc Bokeh (Vogel spiral with specular bloom) ---
+  // --- LAYER 1: 32-Tap Golden-Angle Vogel Disk Anti-Bleed Bokeh + Specular Bloom ---
   vec3 bokehColor = orig;
-  float maxRadiusPx = mix(0.0, 26.0, u_bokehStrength) * matte;
+  float maxRadiusPx = mix(0.0, 28.0, u_bokehStrength) * matte;
 
-  if (maxRadiusPx > 0.5) {
+  if (maxRadiusPx > 0.45) {
     vec2 texel = 1.0 / u_resolution;
-    vec3 accum = orig;
-    float weightSum = 1.0;
+    float centerIsBehindFocus = step(u_focusDistance + u_dofTolerance * 0.32, metricD);
+    float centerIsNearFocus = step(metricD, u_focusDistance - u_dofTolerance * 0.32);
 
-    const int SAMPLES = 24;
+    vec3 accum = orig * 0.85;
+    float weightSum = 0.85;
+
+    const int SAMPLES = 32;
     const float GOLDEN_ANGLE = 2.39996323;
 
-    for (int i = 1; i <= SAMPLES; i++) {
+    for (int i = 0; i < SAMPLES; i++) {
       float fi = float(i);
-      float r = sqrt(fi / float(SAMPLES)) * maxRadiusPx;
+      float r = sqrt((fi + 0.5) / float(SAMPLES)) * maxRadiusPx;
       float theta = fi * GOLDEN_ANGLE;
       vec2 offset = vec2(cos(theta), sin(theta)) * r * texel;
       vec2 tapUv = clamp(sampleUv + offset, 0.002, 0.998);
 
       float tapD = 0.0;
       float tapMatte = computeDepthMatte(tapUv, tapD);
-      // Prevent sharp foreground from bleeding wildly into background blur
-      float cocWeight = mix(0.22, 1.0, tapMatte);
+
+      // Anti-bleed depth weighting:
+      // 1) When blurring background pixels, reject sharp foreground samples so product edges never bleed halos.
+      // 2) When Rack-Focusing onto background (near-field blur), allow foreground to soften smoothly over background.
+      float cocWeight = mix(0.18, 1.0, tapMatte);
+      if (centerIsBehindFocus > 0.5) {
+        float bgGate = smoothstep(
+          u_focusDistance + u_dofTolerance * 0.12,
+          u_focusDistance + u_dofTolerance * 0.75,
+          tapD
+        );
+        cocWeight = mix(0.03, 1.0, bgGate * max(tapMatte, 0.25));
+      } else if (centerIsNearFocus > 0.5) {
+        float fgGate = 1.0 - smoothstep(
+          u_focusDistance - u_dofTolerance * 0.5,
+          u_focusDistance + u_dofTolerance * 0.4,
+          tapD
+        );
+        cocWeight = mix(0.32, 1.0, max(fgGate, tapMatte));
+      }
 
       vec3 tapCol = texture(u_tex, tapUv).rgb;
-      // Optical specular highlight bloom (turns lamps & window highlights into creamy bokeh orbs)
       float tapLuma = luma(tapCol);
-      float highlightBoost = 1.0 + pow(max(tapLuma - 0.62, 0.0) * 2.6, 2.2) * (1.2 + u_bokehStrength * 1.4);
+      // Creamy circular specular bokeh highlight bloom on bright background points
+      float highlightBoost = 1.0 + pow(max(tapLuma - 0.58, 0.0) * 2.4, 2.0) * (1.35 + u_bokehStrength * 2.1);
 
       float w = cocWeight * highlightBoost;
       accum += tapCol * w;
       weightSum += w;
     }
-    bokehColor = accum / weightSum;
+    bokehColor = accum / max(weightSum, 0.0001);
   }
 
-  // Blend smoothly between tack-sharp foreground and bokeh background
-  vec3 comp = mix(orig, bokehColor, smoothstep(0.04, 0.85, matte));
+  // Smooth optical transition between tack-sharp focal plane and out-of-focus CoC
+  vec3 comp = mix(orig, bokehColor, smoothstep(0.03, 0.82, matte));
 
-  // --- LAYER 2: Background Dimming, Desaturation & Subtle Color Split (Subject Pop) ---
-  float bgFactor = smoothstep(0.18, 0.92, matte);
-  float fgFactor = 1.0 - smoothstep(0.0, 0.45, matte);
+  // --- LAYER 2: Subject Pop (Background Dimming, Desaturation & Warm/Cool Color Split) ---
+  float bgFactor = smoothstep(0.16, 0.88, matte);
+  float fgFactor = 1.0 - smoothstep(0.0, 0.42, matte);
 
-  // Dim background
   float dimMultiplier = 1.0 - (u_bgDimming * bgFactor);
   comp *= dimMultiplier;
 
-  // Desaturate background slightly so product colors pop
   float g = luma(comp);
   comp = mix(comp, vec3(g), u_bgDesaturation * bgFactor);
 
-  // Subtle cinematic temperature split (warm subject, cool quiet background)
   if (abs(u_colorSplit) > 0.005) {
     vec3 coolBgTint = vec3(0.93, 0.97, 1.06);
     vec3 warmFgTint = vec3(1.045, 1.01, 0.955);
@@ -199,17 +242,24 @@ void main() {
     comp = mix(comp, comp * warmFgTint, fgFactor * max(u_colorSplit, 0.0) * 1.4);
   }
 
-  // --- LAYER 3: Foreground Rim Light & Micro-Contrast (|grad D| + Unsharp Mask) ---
+  // --- LAYER 3: Pixel-Silhouette Sobel Rim Light & Micro-Contrast ---
   if (u_rimBoost > 0.01) {
-    vec2 px = 2.0 / u_resolution;
-    float dL = computeMetricDepth(sampleUv - vec2(px.x, 0.0));
-    float dR = computeMetricDepth(sampleUv + vec2(px.x, 0.0));
-    float dU = computeMetricDepth(sampleUv - vec2(0.0, px.y));
-    float dD = computeMetricDepth(sampleUv + vec2(0.0, px.y));
-    float depthGrad = length(vec2(dR - dL, dD - dU));
+    vec2 px = (u_hasDepthTex == 1 ? 1.8 : 2.2) / u_resolution;
+    float dTL = computeMetricDepth(sampleUv + vec2(-px.x, -px.y));
+    float dTC = computeMetricDepth(sampleUv + vec2(0.0, -px.y));
+    float dTR = computeMetricDepth(sampleUv + vec2(px.x, -px.y));
+    float dML = computeMetricDepth(sampleUv + vec2(-px.x, 0.0));
+    float dMR = computeMetricDepth(sampleUv + vec2(px.x, 0.0));
+    float dBL = computeMetricDepth(sampleUv + vec2(-px.x, px.y));
+    float dBC = computeMetricDepth(sampleUv + vec2(0.0, px.y));
+    float dBR = computeMetricDepth(sampleUv + vec2(px.x, px.y));
 
-    // Rim light sits right along the foreground silhouette boundary
-    float rimBand = smoothstep(0.015, 0.22, depthGrad) * fgFactor;
+    float gx = (dTR + 2.0 * dMR + dBR) - (dTL + 2.0 * dML + dBL);
+    float gy = (dBL + 2.0 * dBC + dBR) - (dTL + 2.0 * dTC + dTR);
+    float depthGrad = length(vec2(gx, gy)) * 0.25;
+
+    // Studio rim highlight hugs the exact 3D product silhouette edge
+    float rimBand = smoothstep(0.025, 0.26, depthGrad) * fgFactor;
 
     // High-frequency local micro-contrast on product texture & typography
     vec3 blurLocal = (
@@ -220,10 +270,8 @@ void main() {
     ) * 0.25;
     vec3 detail = orig - blurLocal;
 
-    // Apply subtle studio rim highlight & crisp product clarity
-    comp += detail * (u_rimBoost * 0.52 * fgFactor);
-    comp += vec3(1.0, 0.97, 0.92) * (rimBand * u_rimBoost * 0.16);
-    // Gentle foreground lift (+3% to +8%) so subject separates from dimmed background
+    comp += detail * (u_rimBoost * 0.54 * fgFactor);
+    comp += vec3(1.0, 0.975, 0.93) * (rimBand * u_rimBoost * 0.18);
     comp *= (1.0 + fgFactor * u_rimBoost * 0.065);
   }
 
@@ -235,6 +283,7 @@ export interface RenderFrameOptions {
   source: HTMLImageElement | HTMLVideoElement;
   params: OpticalParams;
   depthProfile: DepthProfile;
+  depthMapCanvas?: HTMLCanvasElement | null;
   splitX: number; // 0..1 (0 = full remodeled, 1 = full original)
   showDepthMap: boolean;
   motionOffset?: { x: number; y: number };
@@ -246,6 +295,8 @@ export class DepthPopOpticalEngine {
   private gl: WebGL2RenderingContext | null = null;
   private program: WebGLProgram | null = null;
   private texture: WebGLTexture | null = null;
+  private depthTexture: WebGLTexture | null = null;
+  private lastDepthCanvas: HTMLCanvasElement | null = null;
   private vao: WebGLVertexArrayObject | null = null;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private smoothedFocusDistance: number | null = null;
@@ -309,8 +360,30 @@ export class DepthPopOpticalEngine {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     this.texture = tex;
 
+    const depthTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // Initialize 1x1 dummy pixel so sampler2D unit 1 is always complete
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([128, 128, 128, 255])
+    );
+    this.depthTexture = depthTex;
+
     const uniformNames = [
       'u_tex',
+      'u_depthTex',
+      'u_hasDepthTex',
       'u_resolution',
       'u_aspect',
       'u_focusDistance',
@@ -352,16 +425,18 @@ export class DepthPopOpticalEngine {
 
   public resetTemporalSmoothing() {
     this.smoothedFocusDistance = null;
+    this.lastDepthCanvas = null;
   }
 
   public render(options: RenderFrameOptions) {
-    const { source, params, depthProfile, splitX, showDepthMap, motionOffset } = options;
+    const { source, params, depthProfile, depthMapCanvas, splitX, showDepthMap, motionOffset } =
+      options;
 
     const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
     const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
     if (!srcW || !srcH) return;
 
-    // Cap internal working canvas to 1080p max (PRD requirement)
+    // Cap internal working canvas to 1080p max
     const scale = Math.min(1, 1920 / srcW, 1080 / srcH);
     const targetW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
     const targetH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
@@ -371,7 +446,7 @@ export class DepthPopOpticalEngine {
       this.canvas.height = targetH;
     }
 
-    // EMA temporal smoothing on focusDistance (PRD Section 3.2)
+    // EMA temporal smoothing on focusDistance
     if (this.smoothedFocusDistance === null) {
       this.smoothedFocusDistance = params.focusDistance;
     } else {
@@ -379,7 +454,7 @@ export class DepthPopOpticalEngine {
     }
 
     const gl = this.gl;
-    if (!gl || !this.program || !this.texture || !this.vao) {
+    if (!gl || !this.program || !this.texture || !this.depthTexture || !this.vao) {
       this.renderCanvas2DFallback(source, targetW, targetH, params, splitX);
       return;
     }
@@ -392,7 +467,19 @@ export class DepthPopOpticalEngine {
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.depthTexture);
+    const hasDepth = Boolean(depthMapCanvas && depthMapCanvas.width > 0 && depthMapCanvas.height > 0);
+    if (hasDepth && depthMapCanvas !== this.lastDepthCanvas) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, depthMapCanvas!);
+      this.lastDepthCanvas = depthMapCanvas!;
+    } else if (!hasDepth) {
+      this.lastDepthCanvas = null;
+    }
+
     gl.uniform1i(this.uniforms.u_tex, 0);
+    gl.uniform1i(this.uniforms.u_depthTex, 1);
+    gl.uniform1i(this.uniforms.u_hasDepthTex, hasDepth ? 1 : 0);
     gl.uniform2f(this.uniforms.u_resolution, targetW, targetH);
     gl.uniform1f(this.uniforms.u_aspect, targetW / targetH);
     gl.uniform1f(this.uniforms.u_focusDistance, this.smoothedFocusDistance);
@@ -466,8 +553,10 @@ export class DepthPopOpticalEngine {
   public dispose() {
     if (!this.gl) return;
     if (this.texture) this.gl.deleteTexture(this.texture);
+    if (this.depthTexture) this.gl.deleteTexture(this.depthTexture);
     if (this.program) this.gl.deleteProgram(this.program);
     if (this.vao) this.gl.deleteVertexArray(this.vao);
+    this.lastDepthCanvas = null;
     this.gl = null;
   }
 }

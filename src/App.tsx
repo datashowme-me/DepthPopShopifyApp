@@ -7,8 +7,19 @@ import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { RenderJobsView } from './components/RenderJobsView';
 import { ShopifyProductLibrary } from './components/ShopifyProductLibrary';
 import { SplitViewport } from './components/SplitViewport';
+import {
+  depthNormToMeters,
+  DepthProgressUpdate,
+  estimateNeuralDepthMap,
+  getCachedNeuralDepth,
+  sampleNeuralDepthAt,
+} from './lib/depthAnythingEngine';
 import { auth, googleProvider } from './lib/firebase';
-import { detectLocalHardware, LocalHardwareProfile } from './lib/localHardware';
+import {
+  detectLocalHardware,
+  estimateLocalForegroundDepth,
+  LocalHardwareProfile,
+} from './lib/localHardware';
 import { OPTICAL_PRESETS } from './lib/presets';
 import {
   createLiveShopifySubscription,
@@ -38,6 +49,7 @@ import {
   CreditTransactionRecord,
   DepthProfile,
   MediaSource,
+  NeuralDepthMap,
   OpticalParams,
   PresetId,
   RenderJobRecord,
@@ -95,6 +107,9 @@ export default function App() {
 
   const [params, setParams] = useState<OpticalParams>(activeProduct.defaultParams);
   const [depthProfile, setDepthProfile] = useState<DepthProfile>(activeProduct.depthProfile);
+  const [neuralDepthMap, setNeuralDepthMap] = useState<NeuralDepthMap | null>(null);
+  const [neuralDepthStatus, setNeuralDepthStatus] = useState<DepthProgressUpdate | null>(null);
+  const depthRequestSeqRef = useRef(0);
   const [previewStartSec, setPreviewStartSec] = useState(0);
   const [analyzingDepth, setAnalyzingDepth] = useState(false);
 
@@ -172,6 +187,9 @@ export default function App() {
           setActiveProductId(live.products[0].id);
           setParams(live.products[0].defaultParams);
           setDepthProfile(live.products[0].depthProfile);
+          const firstKey = `${live.products[0].id}|${live.products[0].sourceUrl}`;
+          setNeuralDepthMap(getCachedNeuralDepth(firstKey));
+          setNeuralDepthStatus(null);
           setIsLiveShopifyCatalog(true);
           if (!silent) {
             setBannerNotice({
@@ -254,9 +272,12 @@ export default function App() {
   };
 
   const handleOpenProductInStudio = (product: ShopifyProductItem) => {
+    depthRequestSeqRef.current += 1;
     setActiveProductId(product.id);
     setParams(product.defaultParams);
     setDepthProfile(product.depthProfile);
+    setNeuralDepthMap(getCachedNeuralDepth(`${product.id}|${product.sourceUrl}`));
+    setNeuralDepthStatus(null);
     setPreviewStartSec(0);
     setLastCompleted(null);
     setActiveTab('studio');
@@ -276,20 +297,71 @@ export default function App() {
     });
   };
 
-  const handleLocalDepthLock = (nextProfile: DepthProfile) => {
-    setDepthProfile(nextProfile);
-    setParams((prev) => ({
-      ...prev,
-      focusDistance: nextProfile.focusDistanceMeters,
-    }));
-    setProducts((prev) =>
-      prev.map((p) => (p.id === activeProductId ? { ...p, depthProfile: nextProfile } : p))
-    );
-    setBannerNotice({
-      type: 'info',
-      text: `本机零延迟锁焦完成：已锁定 ${nextProfile.focusDistanceMeters.toFixed(2)}m 商品主体区域（0 云端请求）。`,
-    });
-  };
+  const handleRunNeuralDepth = useCallback(
+    async (source: HTMLImageElement | HTMLVideoElement, forceRefresh = false) => {
+      const seq = ++depthRequestSeqRef.current;
+      const cacheKey = `${activeProduct.id}|${activeProduct.sourceUrl}`;
+
+      try {
+        const { depthMap, suggestedProfile } = await estimateNeuralDepthMap({
+          source,
+          cacheKey,
+          forceRefresh,
+          onProgress: (update) => {
+            if (seq === depthRequestSeqRef.current) {
+              setNeuralDepthStatus(update);
+            }
+          },
+        });
+
+        if (seq !== depthRequestSeqRef.current) return;
+
+        setNeuralDepthMap(depthMap);
+        const focusMeters = suggestedProfile.focusDistanceMeters ?? depthProfile.focusDistanceMeters;
+
+        setDepthProfile((prev) => {
+          const merged: DepthProfile = {
+            ...prev,
+            focusDistanceMeters: focusMeters,
+            backgroundDepthMeters:
+              suggestedProfile.backgroundDepthMeters ?? prev.backgroundDepthMeters,
+            lightingNote: suggestedProfile.lightingNote ?? prev.lightingNote,
+            regions: suggestedProfile.regions?.length ? suggestedProfile.regions : prev.regions,
+          };
+          setProducts((items) =>
+            items.map((p) => (p.id === activeProduct.id ? { ...p, depthProfile: merged } : p))
+          );
+          return merged;
+        });
+
+        setParams((prev) => ({
+          ...prev,
+          focusDistance: focusMeters,
+        }));
+
+        if (forceRefresh) {
+          setBannerNotice({
+            type: 'info',
+            text: `Depth-Anything-V2 (${depthMap.device.toUpperCase()}, ${depthMap.inferenceMs}ms) 已更新逐像素 3D 深度图，焦平面锁定 ${focusMeters.toFixed(2)}m。`,
+          });
+        }
+      } catch {
+        if (seq !== depthRequestSeqRef.current) return;
+        const fallback = estimateLocalForegroundDepth(source, activeProduct.title);
+        setNeuralDepthStatus({
+          stage: 'error',
+          progress: 100,
+          message: '离线兜底：已切换本地快速前景锁焦',
+        });
+        setDepthProfile(fallback);
+        setParams((prev) => ({
+          ...prev,
+          focusDistance: fallback.focusDistanceMeters,
+        }));
+      }
+    },
+    [activeProduct.id, activeProduct.sourceUrl, activeProduct.title, depthProfile.focusDistanceMeters]
+  );
 
   const handleAnalyzeDepth = useCallback(
     async (frameDataUrl: string) => {
@@ -412,6 +484,9 @@ export default function App() {
           )
         );
 
+        depthRequestSeqRef.current += 1;
+        setNeuralDepthMap(null);
+        setNeuralDepthStatus(null);
         setActiveProductId(targetProductId);
         setPreviewStartSec(0);
         setLastCompleted(null);
@@ -503,6 +578,9 @@ export default function App() {
         )
       );
 
+      depthRequestSeqRef.current += 1;
+      setNeuralDepthMap(null);
+      setNeuralDepthStatus(null);
       setActiveProductId(targetProductId);
       setPreviewStartSec(0);
       setLastCompleted(null);
@@ -522,6 +600,16 @@ export default function App() {
   };
 
   const handleFocusPointClick = (nx: number, ny: number) => {
+    let targetMeters = params.focusDistance;
+    if (neuralDepthMap) {
+      const sampledNorm = sampleNeuralDepthAt(neuralDepthMap, nx, ny);
+      targetMeters = depthNormToMeters(sampledNorm);
+      setParams((prev) => ({
+        ...prev,
+        focusDistance: targetMeters,
+      }));
+    }
+
     setDepthProfile((prev) => {
       const first = prev.regions[0] || {
         label: '手动锁焦商品',
@@ -530,13 +618,15 @@ export default function App() {
         rx: 0.16,
         ry: 0.24,
         angle: 0,
-        depthMeters: params.focusDistance,
+        depthMeters: targetMeters,
       };
       return {
         ...prev,
-        focusDistanceMeters: params.focusDistance,
-        lightingNote: `已点选锁定 (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%) 处商品焦平面。`,
-        regions: [{ ...first, cx: nx, cy: ny, depthMeters: params.focusDistance }, ...prev.regions.slice(1)],
+        focusDistanceMeters: targetMeters,
+        lightingNote: neuralDepthMap
+          ? `已点选 3D 像素焦平面 (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%) · 焦距 ${targetMeters.toFixed(2)}m`
+          : `已点选锁定 (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%) 处商品焦平面。`,
+        regions: [{ ...first, cx: nx, cy: ny, depthMeters: targetMeters }, ...prev.regions.slice(1)],
       };
     });
   };
@@ -623,6 +713,7 @@ export default function App() {
         media,
         params,
         depthProfile,
+        depthMapCanvas: neuralDepthMap?.canvas ?? null,
         startSec: renderStart,
         durationSec: renderDuration,
         watermarked,
@@ -784,6 +875,7 @@ export default function App() {
         media,
         params,
         depthProfile,
+        depthMapCanvas: neuralDepthMap?.canvas ?? null,
         frameSec: previewStartSec,
       });
 
@@ -1150,11 +1242,13 @@ export default function App() {
                   }}
                   params={params}
                   depthProfile={depthProfile}
+                  neuralDepthMap={neuralDepthMap}
+                  neuralDepthStatus={neuralDepthStatus}
                   previewStartSec={previewStartSec}
                   onPreviewStartChange={setPreviewStartSec}
                   onUploadFile={(file) => attachLocalVideoToProduct(activeProduct.id, file)}
                   onAnalyzeDepth={handleAnalyzeDepth}
-                  onLocalDepthLock={handleLocalDepthLock}
+                  onRunNeuralDepth={handleRunNeuralDepth}
                   analyzingDepth={analyzingDepth}
                   onFocusPointClick={handleFocusPointClick}
                 />

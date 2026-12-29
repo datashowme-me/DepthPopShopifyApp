@@ -12,20 +12,22 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { estimateLocalForegroundDepth } from '../lib/localHardware';
+import { DepthProgressUpdate } from '../lib/depthAnythingEngine';
 import { DepthPopOpticalEngine } from '../lib/opticalEngine';
-import { DepthProfile, MediaSource, OpticalParams } from '../types/studio';
+import { DepthProfile, MediaSource, NeuralDepthMap, OpticalParams } from '../types/studio';
 
 interface SplitViewportProps {
   media: MediaSource;
   shopifyProductMeta?: { sku: string; title: string; priceUsd: number };
   params: OpticalParams;
   depthProfile: DepthProfile;
+  neuralDepthMap: NeuralDepthMap | null;
+  neuralDepthStatus: DepthProgressUpdate | null;
   previewStartSec: number;
   onPreviewStartChange: (sec: number) => void;
   onUploadFile: (file: File) => void;
   onAnalyzeDepth: (frameDataUrl: string) => void;
-  onLocalDepthLock: (profile: DepthProfile) => void;
+  onRunNeuralDepth: (source: HTMLImageElement | HTMLVideoElement, forceRefresh?: boolean) => void;
   analyzingDepth: boolean;
   onFocusPointClick: (nx: number, ny: number) => void;
 }
@@ -35,11 +37,13 @@ export function SplitViewport({
   shopifyProductMeta,
   params,
   depthProfile,
+  neuralDepthMap,
+  neuralDepthStatus,
   previewStartSec,
   onPreviewStartChange,
   onUploadFile,
   onAnalyzeDepth,
-  onLocalDepthLock,
+  onRunNeuralDepth,
   analyzingDepth,
   onFocusPointClick,
 }: SplitViewportProps) {
@@ -65,12 +69,17 @@ export function SplitViewport({
   paramsRef.current = params;
   const depthProfileRef = useRef(depthProfile);
   depthProfileRef.current = depthProfile;
+  const neuralDepthMapRef = useRef(neuralDepthMap);
+  neuralDepthMapRef.current = neuralDepthMap;
   const splitXRef = useRef(splitX);
   splitXRef.current = splitX;
   const showDepthMapRef = useRef(showDepthMap);
   showDepthMapRef.current = showDepthMap;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const lastAutoDepthKeyRef = useRef<string | null>(null);
+  const onRunNeuralDepthRef = useRef(onRunNeuralDepth);
+  onRunNeuralDepthRef.current = onRunNeuralDepth;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -109,6 +118,17 @@ export function SplitViewport({
     vid.load();
   }, [media]);
 
+  // Automatically run browser-local Depth-Anything-V2 once per loaded product image/video
+  useEffect(() => {
+    if (!mediaLoaded) return;
+    const key = `${media.id}|${media.url}`;
+    if (lastAutoDepthKeyRef.current === key) return;
+    const sourceEl = media.kind === 'upload' ? videoRef.current : imageRef.current;
+    if (!sourceEl) return;
+    lastAutoDepthKeyRef.current = key;
+    onRunNeuralDepthRef.current(sourceEl, false);
+  }, [media.id, media.url, media.kind, mediaLoaded]);
+
   useEffect(() => {
     let rafId = 0;
     let sampleClock = 0;
@@ -120,22 +140,29 @@ export function SplitViewport({
 
       const engine = engineRef.current;
       if (engine && mediaLoaded) {
+        const activeDepthCanvas = neuralDepthMapRef.current?.canvas ?? null;
         if (media.kind === 'sample' && imageRef.current) {
           if (isPlayingRef.current) {
             sampleClock = (sampleClock + dt) % Math.max(1, media.durationSec);
             setCurrentTime(sampleClock);
           }
           const motionOffset = isPlayingRef.current
-            ? {
-                x: Math.sin(sampleClock * 1.15) * 0.0095,
-                y: Math.cos(sampleClock * 0.85) * 0.006,
-              }
+            ? activeDepthCanvas
+              ? {
+                  x: Math.sin(sampleClock * 0.95) * 0.014,
+                  y: Math.cos(sampleClock * 0.7) * 0.008,
+                }
+              : {
+                  x: Math.sin(sampleClock * 1.15) * 0.0095,
+                  y: Math.cos(sampleClock * 0.85) * 0.006,
+                }
             : { x: 0, y: 0 };
 
           engine.render({
             source: imageRef.current,
             params: paramsRef.current,
             depthProfile: depthProfileRef.current,
+            depthMapCanvas: activeDepthCanvas,
             splitX: splitXRef.current,
             showDepthMap: showDepthMapRef.current,
             motionOffset,
@@ -145,6 +172,7 @@ export function SplitViewport({
             source: videoRef.current,
             params: paramsRef.current,
             depthProfile: depthProfileRef.current,
+            depthMapCanvas: activeDepthCanvas,
             splitX: splitXRef.current,
             showDepthMap: showDepthMapRef.current,
           });
@@ -207,11 +235,13 @@ export function SplitViewport({
     }
   };
 
-  const handleLocalFastLock = () => {
+  const isNeuralDepthBusy =
+    neuralDepthStatus?.stage === 'loading_model' || neuralDepthStatus?.stage === 'inferring';
+
+  const handleTriggerNeuralDepth = () => {
     const source = media.kind === 'upload' ? videoRef.current : imageRef.current;
     if (!source) return;
-    const estimated = estimateLocalForegroundDepth(source, shopifyProductMeta?.title || media.title);
-    onLocalDepthLock(estimated);
+    onRunNeuralDepth(source, true);
   };
 
   const handleCaptureForAI = () => {
@@ -335,12 +365,16 @@ export function SplitViewport({
 
           <button
             type="button"
-            onClick={handleLocalFastLock}
-            disabled={!mediaLoaded}
+            onClick={handleTriggerNeuralDepth}
+            disabled={!mediaLoaded || isNeuralDepthBusy}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-white border border-[#D2D5D9] text-[#1C1F23] hover:bg-[#F4F5F7] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Cpu className="w-3.5 h-3.5 text-[#008060]" />
-            <span>本地零延迟锁焦</span>
+            <span>
+              {isNeuralDepthBusy
+                ? `深度解算 ${neuralDepthStatus?.progress ?? 0}%`
+                : 'WebGPU 像素深度'}
+            </span>
           </button>
 
           <button
@@ -444,10 +478,13 @@ export function SplitViewport({
           )}
 
           {showDepthMap && (
-            <div className="absolute bottom-3 left-3 z-20 pointer-events-none bg-black/75 px-3 py-2 rounded-lg border border-white/10 flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-200">
+            <div className="absolute bottom-3 left-3 z-20 pointer-events-none bg-black/75 px-3 py-2 rounded-lg border border-white/10 flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-200">
               <span className="text-amber-300">0.3m 近景商品</span>
               <div className="w-24 h-2 rounded-full bg-gradient-to-r from-[#FA9E24] via-[#29B8A8] to-[#1C2E5C]" />
               <span className="text-slate-400">3.0m+ 远景背景</span>
+              <span className="text-emerald-300">
+                · 绿线 = 当前焦平面 ({params.focusDistance.toFixed(2)}m)
+              </span>
             </div>
           )}
 
@@ -530,9 +567,23 @@ export function SplitViewport({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1D2230] text-xs">
             <div className="flex items-center gap-2 text-slate-400 min-w-0">
               <Eye className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="text-slate-100 font-medium truncate">{depthProfile.subjectName}</span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="truncate hidden sm:inline">{depthProfile.lightingNote}</span>
+              {isNeuralDepthBusy && neuralDepthStatus ? (
+                <span className="text-amber-300 font-medium truncate">
+                  {neuralDepthStatus.message}
+                </span>
+              ) : (
+                <>
+                  <span className="text-slate-100 font-medium truncate">
+                    {depthProfile.subjectName}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="truncate hidden sm:inline">
+                    {neuralDepthMap
+                      ? `Depth-Anything-V2 像素深度 (${neuralDepthMap.device.toUpperCase()} · ${neuralDepthMap.inferenceMs}ms)`
+                      : depthProfile.lightingNote}
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-2 shrink-0">

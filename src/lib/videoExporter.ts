@@ -6,6 +6,7 @@ export interface ExportRenderOptions {
   media: MediaSource;
   params: OpticalParams;
   depthProfile: DepthProfile;
+  depthMapCanvas?: HTMLCanvasElement | null;
   startSec: number;
   durationSec: number;
   watermarked: boolean;
@@ -135,6 +136,7 @@ async function encodeWithWebCodecsMp4(input: {
   outCtx: CanvasRenderingContext2D;
   params: OpticalParams;
   depthProfile: DepthProfile;
+  depthMapCanvas?: HTMLCanvasElement | null;
   startSec: number;
   durationSec: number;
   targetFps: number;
@@ -153,6 +155,7 @@ async function encodeWithWebCodecsMp4(input: {
     outCtx,
     params,
     depthProfile,
+    depthMapCanvas,
     startSec,
     durationSec,
     targetFps,
@@ -208,16 +211,22 @@ async function encodeWithWebCodecsMp4(input: {
 
       const motionOffset =
         mediaKind === 'sample'
-          ? {
-              x: Math.sin(elapsedSec * 1.15) * 0.011,
-              y: Math.cos(elapsedSec * 0.85) * 0.007,
-            }
+          ? depthMapCanvas
+            ? {
+                x: Math.sin(elapsedSec * 0.95) * 0.015,
+                y: Math.cos(elapsedSec * 0.7) * 0.0085,
+              }
+            : {
+                x: Math.sin(elapsedSec * 1.15) * 0.011,
+                y: Math.cos(elapsedSec * 0.85) * 0.007,
+              }
           : { x: 0, y: 0 };
 
       engine.render({
         source: sourceElement,
         params,
         depthProfile,
+        depthMapCanvas,
         splitX: 0,
         showDepthMap: false,
         motionOffset,
@@ -277,7 +286,17 @@ async function encodeWithWebCodecsMp4(input: {
 }
 
 export async function renderOpticalVideo(options: ExportRenderOptions): Promise<ExportRenderResult> {
-  const { media, params, depthProfile, startSec, durationSec, watermarked, onProgress, signal } = options;
+  const {
+    media,
+    params,
+    depthProfile,
+    depthMapCanvas,
+    startSec,
+    durationSec,
+    watermarked,
+    onProgress,
+    signal,
+  } = options;
 
   const glCanvas = document.createElement('canvas');
   const outCanvas = document.createElement('canvas');
@@ -349,6 +368,7 @@ export async function renderOpticalVideo(options: ExportRenderOptions): Promise<
         outCtx,
         params,
         depthProfile,
+        depthMapCanvas,
         startSec,
         durationSec: clampedDuration,
         targetFps,
@@ -382,6 +402,7 @@ export async function renderOpticalVideo(options: ExportRenderOptions): Promise<
       source: sourceElement,
       params,
       depthProfile,
+      depthMapCanvas,
       splitX: 0,
       showDepthMap: false,
       motionOffset: { x: 0, y: 0 },
@@ -453,16 +474,22 @@ export async function renderOpticalVideo(options: ExportRenderOptions): Promise<
 
         const motionOffset =
           media.kind === 'sample'
-            ? {
-                x: Math.sin((elapsedMs / 1000) * 1.15) * 0.011,
-                y: Math.cos((elapsedMs / 1000) * 0.85) * 0.007,
-              }
+            ? depthMapCanvas
+              ? {
+                  x: Math.sin((elapsedMs / 1000) * 0.95) * 0.015,
+                  y: Math.cos((elapsedMs / 1000) * 0.7) * 0.0085,
+                }
+              : {
+                  x: Math.sin((elapsedMs / 1000) * 1.15) * 0.011,
+                  y: Math.cos((elapsedMs / 1000) * 0.85) * 0.007,
+                }
             : { x: 0, y: 0 };
 
         engine.render({
           source: sourceElement,
           params,
           depthProfile,
+          depthMapCanvas,
           splitX: 0,
           showDepthMap: false,
           motionOffset,
@@ -535,9 +562,10 @@ export async function renderOpticalImage(options: {
   media: MediaSource;
   params: OpticalParams;
   depthProfile: DepthProfile;
+  depthMapCanvas?: HTMLCanvasElement | null;
   frameSec?: number;
 }): Promise<ExportImageResult> {
-  const { media, params, depthProfile, frameSec = 0 } = options;
+  const { media, params, depthProfile, depthMapCanvas, frameSec = 0 } = options;
 
   const glCanvas = document.createElement('canvas');
   const outCanvas = document.createElement('canvas');
@@ -594,6 +622,7 @@ export async function renderOpticalImage(options: {
       source: sourceElement,
       params,
       depthProfile,
+      depthMapCanvas,
       splitX: 0,
       showDepthMap: false,
       motionOffset: { x: 0, y: 0 },

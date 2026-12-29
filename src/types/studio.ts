@@ -38,6 +38,18 @@ export interface DepthProfile {
   regions: DepthRegion[];
 }
 
+export interface NeuralDepthMap {
+  canvas: HTMLCanvasElement;
+  normalizedDepth: Float32Array;
+  width: number;
+  height: number;
+  autoFocusDepthNorm: number;
+  backgroundDepthNorm: number;
+  device: 'webgpu' | 'wasm';
+  inferenceMs: number;
+  modelId: string;
+}
+
 export interface SampleScene {
   id: string;
   title: string;
