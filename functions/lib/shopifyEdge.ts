@@ -4,6 +4,9 @@ export interface Env {
   SHOPIFY_APP_URL?: string;
   SHOPIFY_BILLING_TEST?: string;
   GEMINI_API_KEY?: string;
+  ASSETS?: {
+    fetch: (input: Request | URL | string) => Promise<Response>;
+  };
 }
 
 export interface PagesContext<E = Env> {
