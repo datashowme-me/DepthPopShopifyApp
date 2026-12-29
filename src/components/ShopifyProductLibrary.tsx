@@ -6,6 +6,7 @@ import {
   Download,
   Film,
   Play,
+  RefreshCw,
   Search,
   Upload,
   X,
@@ -18,6 +19,9 @@ interface ShopifyProductLibraryProps {
   products: ShopifyProductItem[];
   activeProductId: string;
   hardware: LocalHardwareProfile | null;
+  isLiveShopifyCatalog?: boolean;
+  syncingShopify?: boolean;
+  onSyncShopifyProducts?: () => void;
   onOpenInStudio: (product: ShopifyProductItem) => void;
   onAttachLocalVideoToProduct: (productId: string, file: File) => void;
 }
@@ -27,6 +31,9 @@ export function ShopifyProductLibrary({
   products,
   activeProductId,
   hardware,
+  isLiveShopifyCatalog,
+  syncingShopify,
+  onSyncShopifyProducts,
   onOpenInStudio,
   onAttachLocalVideoToProduct,
 }: ShopifyProductLibraryProps) {
@@ -86,17 +93,30 @@ export function ShopifyProductLibrary({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const firstPending = products.find((p) => p.mediaStatus === 'needs_remodel') || products[0];
-            if (firstPending) onOpenInStudio(firstPending);
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#008060] text-white hover:bg-[#006E52] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <span>进入光学重塑台</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          {onSyncShopifyProducts && (
+            <button
+              type="button"
+              disabled={syncingShopify}
+              onClick={onSyncShopifyProducts}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium rounded-lg border border-[#D2D5D9] bg-white text-[#1C1F23] hover:bg-[#F4F5F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingShopify ? 'animate-spin' : ''}`} />
+              <span>{syncingShopify ? '正在同步商品…' : '同步店铺商品'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const firstPending = products.find((p) => p.mediaStatus === 'needs_remodel') || products[0];
+              if (firstPending) onOpenInStudio(firstPending);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#008060] text-white hover:bg-[#006E52] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>进入光学重塑台</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* 4-Column Flat KPI Summary Row */}
@@ -106,7 +126,9 @@ export function ShopifyProductLibrary({
           <div className="text-2xl font-semibold font-mono tabular-nums text-[#1C1F23] mt-1">
             {products.length}
           </div>
-          <div className="text-xs text-[#6D7175] mt-1">已同步 Admin GraphQL 媒体位</div>
+          <div className="text-xs text-[#6D7175] mt-1">
+            {isLiveShopifyCatalog ? '已实时同步店铺商品目录' : '已同步 Admin GraphQL 媒体位'}
+          </div>
         </div>
 
         <div className="bg-white border border-[#E1E3E5] rounded-xl p-4">
@@ -357,7 +379,9 @@ export function ShopifyProductLibrary({
 
             <div className="px-5 py-3.5 bg-[#FAFBFB] border-t border-[#E1E3E5] flex items-center justify-between gap-3">
               <span className="text-xs text-[#5C6168]">
-                该成片由本机浏览器 GPU 直接渲染生成，已模拟同步至 Shopify 商品媒体位。
+                {isLiveShopifyCatalog
+                  ? '该成片由本机浏览器 GPU 直接渲染生成，并已发布至 Shopify 商品媒体位。'
+                  : '该成片由本机浏览器 GPU 直接渲染生成，已同步至商品媒体库。'}
               </span>
               <a
                 href={previewModalProduct.publishedMedia.videoUrl}

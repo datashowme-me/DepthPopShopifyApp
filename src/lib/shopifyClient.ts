@@ -1,3 +1,6 @@
+import { SAMPLE_SCENES } from './presets';
+import { ShopifyProductItem } from './shopifyStore';
+
 export interface ShopifyRuntimeConfig {
   configured: boolean;
   apiKey: string;
@@ -44,6 +47,132 @@ export async function getAppBridgeSessionToken(): Promise<string | null> {
     }
   }
   return null;
+}
+
+export async function getAppBridgeSessionTokenWithRetry(
+  attempts = 8,
+  delayMs = 250
+): Promise<string | null> {
+  for (let i = 0; i < attempts; i++) {
+    const token = await getAppBridgeSessionToken();
+    if (token) return token;
+    if (i < attempts - 1) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  return null;
+}
+
+interface ShopifyGraphQLProductNode {
+  id: string;
+  title?: string;
+  vendor?: string;
+  productType?: string;
+  status?: string;
+  totalInventory?: number;
+  featuredMedia?: {
+    preview?: {
+      image?: {
+        url?: string;
+      } | null;
+    } | null;
+  } | null;
+  variants?: {
+    nodes?: {
+      sku?: string | null;
+      price?: string | null;
+    }[];
+  } | null;
+  media?: {
+    nodes?: {
+      mediaContentType?: string;
+      id?: string;
+      duration?: number | null;
+      sources?: {
+        url?: string;
+        mimeType?: string;
+        width?: number;
+        height?: number;
+      }[];
+    }[];
+  } | null;
+}
+
+export async function fetchLiveShopifyProducts(sessionToken: string): Promise<{
+  shop: string;
+  products: ShopifyProductItem[];
+}> {
+  const resp = await fetch('/api/shopify/products', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${sessionToken}`,
+      Accept: 'application/json',
+    },
+  });
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data?.error || `无法拉取 Shopify 商品目录 (${resp.status})。`);
+  }
+
+  const rawNodes = (Array.isArray(data.products) ? data.products : []) as ShopifyGraphQLProductNode[];
+  const mapped: ShopifyProductItem[] = rawNodes.map((node, index) => {
+    const fallbackScene = SAMPLE_SCENES[index % SAMPLE_SCENES.length];
+    const numericId = node.id.split('/').pop() || String(index + 1);
+    const firstVariant = node.variants?.nodes?.[0];
+    const sku =
+      firstVariant?.sku && firstVariant.sku.trim().length > 0
+        ? firstVariant.sku.trim()
+        : `SHP-${numericId.slice(-5)}`;
+    const priceUsd = Number(firstVariant?.price) || 0;
+    const featuredImage = node.featuredMedia?.preview?.image?.url || fallbackScene.imageUrl;
+
+    const videoNode = node.media?.nodes?.find((m) => m.mediaContentType === 'VIDEO');
+    const mp4Source =
+      videoNode?.sources?.find((s) => s.mimeType === 'video/mp4' && s.url) ||
+      videoNode?.sources?.find((s) => Boolean(s.url));
+
+    const hasLiveVideo = Boolean(mp4Source?.url);
+    const width = mp4Source?.width || 1920;
+    const height = mp4Source?.height || 1080;
+    const durationSec =
+      videoNode?.duration && videoNode.duration > 0
+        ? Math.min(60, Math.max(1, videoNode.duration / 1000))
+        : 10;
+
+    return {
+      id: `shopify-${numericId}`,
+      shopifyGid: node.id,
+      sku,
+      title: node.title || '未命名 Shopify 商品',
+      vendor: node.vendor || 'Shopify Store',
+      category: node.productType || '店铺商品',
+      priceUsd,
+      inventoryCount: typeof node.totalInventory === 'number' ? node.totalInventory : 0,
+      storefrontStatus: node.status === 'ACTIVE' ? 'active' : 'draft',
+      mediaStatus: 'needs_remodel',
+      videoTitle: hasLiveVideo ? `${node.title || sku} 店铺主图视频` : `${node.title || sku} 商品主图`,
+      thumbnailUrl: featuredImage,
+      sourceKind: hasLiveVideo ? 'upload' : 'sample',
+      sourceUrl: hasLiveVideo && mp4Source?.url ? mp4Source.url : featuredImage,
+      resolution: `${width}x${height}`,
+      width,
+      height,
+      fps: 30,
+      durationSec,
+      hasAudio: hasLiveVideo,
+      defaultParams: fallbackScene.defaultParams,
+      depthProfile: {
+        ...fallbackScene.depthProfile,
+        subjectName: node.title || '店铺商品',
+        subjectCategory: node.productType || '商品展示',
+      },
+    };
+  });
+
+  return {
+    shop: typeof data.shop === 'string' ? data.shop : '',
+    products: mapped,
+  };
 }
 
 /**

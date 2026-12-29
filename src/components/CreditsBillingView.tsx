@@ -10,6 +10,7 @@ interface CreditsBillingViewProps {
   transactions: CreditTransactionRecord[];
   hardware: LocalHardwareProfile | null;
   isSignedIn: boolean;
+  isEmbeddedShopify?: boolean;
   onSignIn: () => void;
   onActivatePlan: (plan: ShopifyBillingPlan) => Promise<void>;
 }
@@ -37,25 +38,34 @@ export function CreditsBillingView({
   transactions,
   hardware,
   isSignedIn,
+  isEmbeddedShopify,
   onSignIn,
   onActivatePlan,
 }: CreditsBillingViewProps) {
   const [subscribingId, setSubscribingId] = useState<string | null>(null);
   const [successNote, setSuccessNote] = useState<string | null>(null);
+  const [errorNote, setErrorNote] = useState<string | null>(null);
+
+  const canSubscribeDirectly = Boolean(isEmbeddedShopify || isSignedIn);
 
   const handleSelectPlan = async (plan: ShopifyBillingPlan) => {
     if (plan.priceUsdMonthly === 0) return;
-    if (!isSignedIn) {
+    if (!canSubscribeDirectly) {
       onSignIn();
       return;
     }
     setSubscribingId(plan.id);
     setSuccessNote(null);
+    setErrorNote(null);
     try {
       await onActivatePlan(plan);
-      setSuccessNote(
-        `已通过 Shopify Billing API 激活「${plan.name}」订阅（$${plan.priceUsdMonthly}/月，含 ${plan.trialDays} 天试用），本机无限次无水印导出与一键回写商品页已开启。`
-      );
+      if (!isEmbeddedShopify) {
+        setSuccessNote(
+          `已通过 Shopify Billing API 激活「${plan.name}」订阅（$${plan.priceUsdMonthly}/月，含 ${plan.trialDays} 天试用），本机无限次无水印导出与一键回写商品页已开启。`
+        );
+      }
+    } catch (err) {
+      setErrorNote(err instanceof Error ? err.message : '发起 Shopify 官方账单订阅失败，请重试。');
     } finally {
       setSubscribingId(null);
     }
@@ -100,6 +110,12 @@ export function CreditsBillingView({
         <div className="bg-[#F2F8F6] border border-[#008060]/40 rounded-xl px-4 py-3 text-xs text-[#006E52] flex items-center gap-2">
           <Check className="w-4 h-4 shrink-0" />
           <span>{successNote}</span>
+        </div>
+      )}
+
+      {errorNote && (
+        <div className="bg-[#FFF4F4] border border-rose-200 rounded-xl px-4 py-3 text-xs text-rose-800">
+          {errorNote}
         </div>
       )}
 
@@ -165,7 +181,7 @@ export function CreditsBillingView({
                     ? isCurrent
                       ? '当前所在方案'
                       : '已包含基础权益'
-                    : isSignedIn
+                    : canSubscribeDirectly
                     ? `通过 Shopify 账单开通 ($${plan.priceUsdMonthly}/月)`
                     : '连接商家账户后开通'}
                 </span>
@@ -222,7 +238,7 @@ export function CreditsBillingView({
       <section className="space-y-3">
         <h2 className="text-base font-semibold text-[#1C1F23]">Shopify 账单订阅记录</h2>
         <div className="bg-white border border-[#E1E3E5] rounded-xl overflow-x-auto">
-          {!isSignedIn ? (
+          {!canSubscribeDirectly ? (
             <div className="py-10 text-center text-xs text-[#5C6168]">
               连接商家账户后即可查看历史 Shopify App Billing 账单流水。
             </div>

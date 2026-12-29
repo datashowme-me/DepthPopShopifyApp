@@ -12,8 +12,9 @@ import { detectLocalHardware, LocalHardwareProfile } from './lib/localHardware';
 import { OPTICAL_PRESETS } from './lib/presets';
 import {
   createLiveShopifySubscription,
+  fetchLiveShopifyProducts,
   fetchShopifyRuntimeConfig,
-  getAppBridgeSessionToken,
+  getAppBridgeSessionTokenWithRetry,
   getEmbeddedShopDomain,
   ShopifyRuntimeConfig,
   uploadAndPublishToLiveShopify,
@@ -65,7 +66,10 @@ function productToMediaSource(product: ShopifyProductItem): MediaSource {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('studio');
+  const embeddedShopDomain = getEmbeddedShopDomain();
+  const isEmbeddedShopify = Boolean(embeddedShopDomain);
+
+  const [activeTab, setActiveTab] = useState<NavTab>(isEmbeddedShopify ? 'products' : 'studio');
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
@@ -75,9 +79,12 @@ export default function App() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [hardware, setHardware] = useState<LocalHardwareProfile | null>(null);
   const [shopifyConfig, setShopifyConfig] = useState<ShopifyRuntimeConfig | null>(null);
+  const [isLiveShopifyCatalog, setIsLiveShopifyCatalog] = useState(false);
+  const [syncingShopify, setSyncingShopify] = useState(false);
+  const [shopifyPlanTier, setShopifyPlanTier] = useState<'free' | 'pro'>('free');
   const [complianceModal, setComplianceModal] = useState<'privacy' | 'checklist' | null>(null);
 
-  const shopDomain = getEmbeddedShopDomain() || FALLBACK_SHOP_DOMAIN;
+  const shopDomain = embeddedShopDomain || FALLBACK_SHOP_DOMAIN;
 
   // Shopify Store Catalog State (Route A embedded store media)
   const [products, setProducts] = useState<ShopifyProductItem[]>(INITIAL_SHOPIFY_PRODUCTS);
@@ -117,7 +124,83 @@ export default function App() {
   useEffect(() => {
     detectLocalHardware().then(setHardware).catch(() => undefined);
     fetchShopifyRuntimeConfig().then(setShopifyConfig).catch(() => undefined);
+
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('billing') === 'confirmed') {
+        setShopifyPlanTier('pro');
+        setBannerNotice({
+          type: 'success',
+          text: 'Shopify 官方月度订阅已确认生效，已解锁无水印本地 GPU 导出与一键回写商品详情页。',
+        });
+      }
+    }
   }, []);
+
+  const syncShopifyCatalog = useCallback(
+    async (silent = false) => {
+      if (!isEmbeddedShopify) return;
+      setSyncingShopify(true);
+      if (!silent) setBannerNotice(null);
+      try {
+        const token = await getAppBridgeSessionTokenWithRetry();
+        if (!token) {
+          if (!silent) {
+            setBannerNotice({
+              type: 'error',
+              text: '未能获取 Shopify App Bridge 会话令牌，请刷新 Shopify 后台页面后重试。',
+            });
+          }
+          return;
+        }
+        const live = await fetchLiveShopifyProducts(token);
+        if (live.products.length > 0) {
+          setProducts((prev) => {
+            const publishedByGid = new Map(
+              prev
+                .filter((item) => item.mediaStatus === 'published' && item.publishedMedia)
+                .map((item) => [item.shopifyGid, item.publishedMedia!])
+            );
+            return live.products.map((item) => {
+              const existingPublished = publishedByGid.get(item.shopifyGid);
+              return existingPublished
+                ? { ...item, mediaStatus: 'published', publishedMedia: existingPublished }
+                : item;
+            });
+          });
+          setActiveProductId(live.products[0].id);
+          setParams(live.products[0].defaultParams);
+          setDepthProfile(live.products[0].depthProfile);
+          setIsLiveShopifyCatalog(true);
+          if (!silent) {
+            setBannerNotice({
+              type: 'success',
+              text: `已从 ${live.shop || shopDomain} 实时同步 ${live.products.length} 件真实店铺商品。`,
+            });
+          }
+        } else if (!silent) {
+          setBannerNotice({
+            type: 'info',
+            text: `当前店铺 ${live.shop || shopDomain} 暂无商品，请先在 Shopify 后台「产品」页添加商品后再点同步。`,
+          });
+        }
+      } catch (err) {
+        setBannerNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '同步 Shopify 店铺商品目录失败。',
+        });
+      } finally {
+        setSyncingShopify(false);
+      }
+    },
+    [isEmbeddedShopify, shopDomain]
+  );
+
+  useEffect(() => {
+    if (isEmbeddedShopify && shopifyConfig?.configured) {
+      syncShopifyCatalog(true);
+    }
+  }, [isEmbeddedShopify, shopifyConfig?.configured, syncShopifyCatalog]);
 
   const loadAccountData = useCallback(async (firebaseUser: User) => {
     setLoadingHistory(true);
@@ -484,10 +567,10 @@ export default function App() {
 
       // Stage 2 & 3: Shopify Admin GraphQL stagedUploadsCreate -> productCreateMedia publish workflow
       if (jobType === 'full') {
-        const sessionToken = await getAppBridgeSessionToken();
+        const sessionToken = await getAppBridgeSessionTokenWithRetry(3, 150);
         let publishedMediaGid = `gid://shopify/Video/${Math.floor(41000000000 + Math.random() * 900000000)}`;
 
-        if (sessionToken && shopifyConfig?.configured) {
+        if (sessionToken && shopifyConfig?.configured && isLiveShopifyCatalog) {
           const liveResult = await uploadAndPublishToLiveShopify({
             sessionToken,
             productGid: activeProduct.shopifyGid,
@@ -607,8 +690,12 @@ export default function App() {
   };
 
   const handleActivateShopifyPlan = async (plan: ShopifyBillingPlan) => {
-    const sessionToken = await getAppBridgeSessionToken();
-    if (sessionToken && shopifyConfig?.configured && (plan.id === 'pro' || plan.id === 'plus')) {
+    if (isEmbeddedShopify) {
+      if (plan.id !== 'pro' && plan.id !== 'plus') return;
+      const sessionToken = await getAppBridgeSessionTokenWithRetry(4, 200);
+      if (!sessionToken) {
+        throw new Error('未能读取 Shopify App Bridge 会话令牌，请刷新 Shopify 后台后重试。');
+      }
       const confirmationUrl = await createLiveShopifySubscription({
         sessionToken,
         planId: plan.id,
@@ -681,7 +768,56 @@ export default function App() {
 
           {/* Zone 3: 1 primary action */}
           <div className="relative shrink-0">
-            {!authReady ? (
+            {isEmbeddedShopify ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setAccountMenuOpen((o) => !o)}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#F2F8F6] border border-[#008060]/40 text-[#006E52] hover:border-[#008060] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {shopDomain.replace(/\.myshopify\.com$/, '')} · 已认证
+                </button>
+
+                {accountMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-68 bg-white border border-[#E1E3E5] rounded-xl p-4 shadow-xl space-y-3 z-50">
+                    <div className="space-y-0.5">
+                      <div className="text-sm font-semibold text-[#1C1F23] truncate">
+                        Shopify 托管会话已认证
+                      </div>
+                      <div className="text-xs text-[#5C6168] font-mono truncate">{shopDomain}</div>
+                    </div>
+                    <div className="pt-2 border-t border-[#EDEEEF] flex items-center justify-between text-xs">
+                      <span className="text-[#5C6168]">商品目录状态</span>
+                      <span className="font-semibold text-[#008060]">
+                        {isLiveShopifyCatalog ? `已同步 ${products.length} 件商品` : '待同步'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          syncShopifyCatalog(false);
+                        }}
+                        className="w-full text-left px-3 py-1.5 text-xs rounded-md bg-[#F4F5F7] hover:bg-[#E9ECEF] text-[#1C1F23] transition-colors cursor-pointer"
+                      >
+                        重新同步 Shopify 商品目录
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('billing');
+                          setAccountMenuOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-1.5 text-xs rounded-md bg-[#F4F5F7] hover:bg-[#E9ECEF] text-[#1C1F23] transition-colors cursor-pointer"
+                      >
+                        管理 Shopify 账单订阅
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : !authReady ? (
               <div className="w-28 h-9 rounded-lg bg-[#EDEEEF] animate-pulse" />
             ) : !user ? (
               <button
@@ -793,6 +929,9 @@ export default function App() {
             products={products}
             activeProductId={activeProduct.id}
             hardware={hardware}
+            isLiveShopifyCatalog={isLiveShopifyCatalog}
+            syncingShopify={syncingShopify}
+            onSyncShopifyProducts={isEmbeddedShopify ? () => syncShopifyCatalog(false) : undefined}
             onOpenInStudio={handleOpenProductInStudio}
             onAttachLocalVideoToProduct={attachLocalVideoToProduct}
           />
@@ -842,8 +981,8 @@ export default function App() {
                   onCancelRender={() => renderAbortRef.current?.abort()}
                   activeRender={activeRender}
                   lastCompleted={lastCompleted}
-                  planTier={profile?.planTier ?? 'free'}
-                  isSignedIn={Boolean(user)}
+                  planTier={isEmbeddedShopify ? shopifyPlanTier : (profile?.planTier ?? 'free')}
+                  isSignedIn={Boolean(user || isEmbeddedShopify)}
                 />
               </div>
             </div>
@@ -910,6 +1049,7 @@ export default function App() {
             jobs={jobs}
             loading={loadingHistory}
             isSignedIn={Boolean(user)}
+            isEmbeddedShopify={isEmbeddedShopify}
             onSignIn={handleSignIn}
             onRefresh={() => user && loadAccountData(user)}
             onApplyJobParams={(patch) => {
@@ -923,10 +1063,25 @@ export default function App() {
         {activeTab === 'billing' && (
           <CreditsBillingView
             shopDomain={shopDomain}
-            profile={profile}
+            profile={
+              isEmbeddedShopify
+                ? {
+                    uid: shopDomain,
+                    email: shopDomain,
+                    displayName: shopDomain,
+                    creditsBalance: 300,
+                    dailyPreviewsUsed: 0,
+                    dailyPreviewDate: '',
+                    planTier: shopifyPlanTier,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                  }
+                : profile
+            }
             transactions={transactions}
             hardware={hardware}
             isSignedIn={Boolean(user)}
+            isEmbeddedShopify={isEmbeddedShopify}
             onSignIn={handleSignIn}
             onActivatePlan={handleActivateShopifyPlan}
           />

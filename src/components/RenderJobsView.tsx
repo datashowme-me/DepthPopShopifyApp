@@ -6,6 +6,7 @@ interface RenderJobsViewProps {
   jobs: RenderJobRecord[];
   loading: boolean;
   isSignedIn: boolean;
+  isEmbeddedShopify?: boolean;
   onSignIn: () => void;
   onRefresh: () => void;
   onApplyJobParams: (params: Partial<OpticalParams>) => void;
@@ -46,6 +47,7 @@ export function RenderJobsView({
   jobs,
   loading,
   isSignedIn,
+  isEmbeddedShopify,
   onSignIn,
   onRefresh,
   onApplyJobParams,
@@ -80,7 +82,7 @@ export function RenderJobsView({
         </div>
 
         <div className="flex items-center gap-2">
-          {!isSignedIn && (
+          {!isSignedIn && !isEmbeddedShopify && (
             <button
               type="button"
               onClick={onSignIn}
