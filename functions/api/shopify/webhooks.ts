@@ -1,6 +1,7 @@
 import {
   Env,
   PagesContext,
+  cleanEnvCredential,
   jsonResponse,
   verifyWebhookHmac,
 } from '../../lib/shopifyEdge.ts';
@@ -9,7 +10,7 @@ const MAX_WEBHOOK_BYTES = 2 * 1024 * 1024;
 
 export async function onRequestPost(context: PagesContext<Env>): Promise<Response> {
   const { env, request } = context;
-  const secret = env.SHOPIFY_API_SECRET;
+  const secret = cleanEnvCredential(env.SHOPIFY_API_SECRET);
   if (!secret) {
     return jsonResponse({ error: 'SHOPIFY_API_SECRET 未配置。' }, 503);
   }

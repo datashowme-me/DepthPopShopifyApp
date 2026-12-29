@@ -33,6 +33,11 @@ export interface VerifiedSession {
   sub?: string;
 }
 
+export function cleanEnvCredential(value: string | undefined): string {
+  if (!value) return '';
+  return value.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -97,8 +102,8 @@ export async function verifyShopifySessionToken(
   request: Request,
   env: Env
 ): Promise<VerifiedSession> {
-  const apiKey = env.SHOPIFY_API_KEY;
-  const apiSecret = env.SHOPIFY_API_SECRET;
+  const apiKey = cleanEnvCredential(env.SHOPIFY_API_KEY);
+  const apiSecret = cleanEnvCredential(env.SHOPIFY_API_SECRET);
   if (!apiKey || !apiSecret) {
     throw new Error('SHOPIFY_API_KEY 或 SHOPIFY_API_SECRET 尚未配置。');
   }
@@ -109,7 +114,7 @@ export async function verifyShopifySessionToken(
     throw new Error('缺少 Shopify App Bridge Session Token。');
   }
 
-  const token = match[1];
+  const token = match[1].trim();
   const parts = token.split('.');
   if (parts.length !== 3) {
     throw new Error('无效的 Shopify Session Token 格式。');
@@ -126,7 +131,18 @@ export async function verifyShopifySessionToken(
     await computeHmacSha256Bytes(apiSecret, encoder.encode(`${headerB64}.${payloadB64}`))
   );
   if (!constantTimeEqualStrings(sigB64, expectedSig)) {
-    throw new Error('Shopify Session Token 签名校验失败。');
+    let audHint = '';
+    try {
+      const unverified = JSON.parse(base64UrlToText(payloadB64)) as { aud?: unknown };
+      if (typeof unverified.aud === 'string' && unverified.aud !== apiKey) {
+        audHint = `（令牌签发给应用 ${unverified.aud}，与当前配置的 SHOPIFY_API_KEY=${apiKey} 不一致）`;
+      }
+    } catch {
+      // Ignore malformed payload while building error hint
+    }
+    throw new Error(
+      `Shopify Session Token 签名校验失败${audHint}：请确认 Shopify Dev Dashboard 中当前生效的唯一 Client Secret 已完整填入 Cloudflare depthpopshopifyapp 的 SHOPIFY_API_SECRET 并保存生效。`
+    );
   }
 
   const payload = JSON.parse(base64UrlToText(payloadB64));
@@ -167,8 +183,8 @@ export async function exchangeForAdminToken(
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({
-      client_id: env.SHOPIFY_API_KEY,
-      client_secret: env.SHOPIFY_API_SECRET,
+      client_id: cleanEnvCredential(env.SHOPIFY_API_KEY),
+      client_secret: cleanEnvCredential(env.SHOPIFY_API_SECRET),
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: sessionToken,
       subject_token_type: 'urn:ietf:params:oauth:token-type:id_token',
