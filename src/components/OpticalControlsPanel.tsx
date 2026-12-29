@@ -3,6 +3,7 @@ import {
   Check,
   Cpu,
   Download,
+  Image as ImageIcon,
   RotateCcw,
   SlidersHorizontal,
   Store,
@@ -18,7 +19,7 @@ import {
 } from '../types/studio';
 
 interface ActiveRenderState {
-  jobType: 'preview' | 'full';
+  jobType: 'preview' | 'full' | 'image';
   progress: number;
   etaSec: number;
   stageLabel: string;
@@ -28,6 +29,7 @@ interface CompletedPublish {
   url: string;
   fileName: string;
   watermarked: boolean;
+  mediaKind?: 'video' | 'image';
   durationSec: number;
   resolution: string;
   publishedToProductTitle?: string;
@@ -44,6 +46,7 @@ interface OpticalControlsPanelProps {
   onResetAutoFocus: () => void;
   onStartPreviewRender: () => void;
   onStartPublishToShopify: () => void;
+  onStartPublishImageToShopify: () => void;
   onCancelRender: () => void;
   activeRender: ActiveRenderState | null;
   lastCompleted: CompletedPublish | null;
@@ -67,6 +70,7 @@ export function OpticalControlsPanel({
   onResetAutoFocus,
   onStartPreviewRender,
   onStartPublishToShopify,
+  onStartPublishImageToShopify,
   onCancelRender,
   activeRender,
   lastCompleted,
@@ -286,13 +290,17 @@ export function OpticalControlsPanel({
               <span className="inline-flex items-center gap-1.5 text-[#008060] font-semibold">
                 <Check className="w-3.5 h-3.5" />
                 <span>
-                  {lastCompleted.watermarked
+                  {lastCompleted.mediaKind === 'image'
+                    ? '高清静态主图已发布回商品页'
+                    : lastCompleted.watermarked
                     ? '3 秒对比预览已生成'
-                    : '已渲染并回写至 Shopify 商品页'}
+                    : '动态视频已回写至 Shopify 商品页'}
                 </span>
               </span>
               <span className="font-mono tabular-nums text-[#5C6168]">
-                {lastCompleted.resolution} · {lastCompleted.durationSec.toFixed(1)}s
+                {lastCompleted.mediaKind === 'image'
+                  ? `${lastCompleted.resolution} · PNG`
+                  : `${lastCompleted.resolution} · ${lastCompleted.durationSec.toFixed(1)}s`}
               </span>
             </div>
             <a
@@ -301,7 +309,9 @@ export function OpticalControlsPanel({
               className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg bg-[#008060] text-white hover:bg-[#006E52] transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>下载本地备份文件</span>
+              <span>
+                {lastCompleted.mediaKind === 'image' ? '下载高清静态图 (PNG)' : '下载本地备份文件'}
+              </span>
             </a>
           </div>
         )}
@@ -317,9 +327,19 @@ export function OpticalControlsPanel({
             <Store className="w-4 h-4" />
             <span>
               {planTier === 'pro'
-                ? '本机无水印渲染并回写商品页'
-                : `本机渲染并发布回商品页 (${media.durationSec.toFixed(0)}s)`}
+                ? '渲染动态视频并回写商品页'
+                : `本机渲染动态视频并回写 (${media.durationSec.toFixed(0)}s)`}
             </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={Boolean(activeRender)}
+            onClick={onStartPublishImageToShopify}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#1C1F23] text-white hover:bg-[#30353C] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>导出高清静态主图 (PNG) 并回写商品页</span>
           </button>
 
           <button

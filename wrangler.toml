@@ -2,6 +2,11 @@ name = "depthpop-shopify"
 main = "./functions/worker.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
+keep_vars = true
+
+[vars]
+SHOPIFY_API_KEY = "eb712dd5f091c1a1219f64fd78b3e16c"
+SHOPIFY_APP_URL = "https://depthpop.wordsmaster.app"
 
 [assets]
 directory = "./dist"

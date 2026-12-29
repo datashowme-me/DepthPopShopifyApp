@@ -43,11 +43,13 @@ export async function onRequestPost(context: PagesContext<Env>): Promise<Respons
       productId?: unknown;
       resourceUrl?: unknown;
       alt?: unknown;
+      mediaContentType?: unknown;
     } | null;
 
     const productId = body?.productId;
     const resourceUrl = body?.resourceUrl;
     const alt = body?.alt;
+    const mediaContentType = body?.mediaContentType === 'IMAGE' ? 'IMAGE' : 'VIDEO';
 
     if (typeof productId !== 'string' || !SHOPIFY_PRODUCT_GID_RE.test(productId)) {
       return jsonResponse({ error: '无效的 Shopify 商品 GID。' }, 400);
@@ -59,6 +61,8 @@ export async function onRequestPost(context: PagesContext<Env>): Promise<Respons
     const safeAlt =
       typeof alt === 'string' && alt.trim().length > 0
         ? alt.trim().slice(0, 120)
+        : mediaContentType === 'IMAGE'
+        ? 'DepthPop Optical Remodeled Product Image'
         : 'DepthPop Optical Remodeled Product Video';
 
     const accessToken = await exchangeForAdminToken(session.shop, session.sessionToken, env);
@@ -72,7 +76,7 @@ export async function onRequestPost(context: PagesContext<Env>): Promise<Respons
       media: [
         {
           originalSource: resourceUrl,
-          mediaContentType: 'VIDEO',
+          mediaContentType,
           alt: safeAlt,
         },
       ],

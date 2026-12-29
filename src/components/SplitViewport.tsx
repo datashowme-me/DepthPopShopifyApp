@@ -274,7 +274,7 @@ export function SplitViewport({
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/mp4,video/quicktime,.mp4,.mov"
+        accept="video/mp4,video/quicktime,image/jpeg,image/png,image/webp,.mp4,.mov,.jpg,.jpeg,.png,.webp"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -359,7 +359,7 @@ export function SplitViewport({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#1C1F23] text-white hover:bg-[#30353C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>替换本地视频</span>
+            <span>导入图片 / 视频</span>
           </button>
         </div>
       </div>

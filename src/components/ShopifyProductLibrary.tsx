@@ -67,7 +67,7 @@ export function ShopifyProductLibrary({
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/mp4,video/quicktime,.mp4,.mov"
+        accept="video/mp4,video/quicktime,image/jpeg,image/png,image/webp,.mp4,.mov,.jpg,.jpeg,.png,.webp"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -86,10 +86,10 @@ export function ShopifyProductLibrary({
             {shopDomain} · Shopify Admin 嵌入式商品媒体库
           </div>
           <h1 className="text-2xl font-semibold text-[#1C1F23] mt-1">
-            商品视频光学重塑列表
+            商品图片与视频光学重塑列表
           </h1>
           <p className="text-sm text-[#5C6168] mt-1">
-            直接选择店铺中的手机实拍商品视频，利用当前浏览器本地 GPU 完成大光圈散景重塑，并一键发布回商品详情页。
+            同时支持店铺静态商品图与实拍视频：利用浏览器本地 GPU 完成大光圈散景重塑，一键发布高清静态主图或动态视频回商品详情页。
           </p>
         </div>
 
@@ -122,7 +122,7 @@ export function ShopifyProductLibrary({
       {/* 4-Column Flat KPI Summary Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E1E3E5] rounded-xl p-4">
-          <div className="text-xs text-[#5C6168]">店铺含视频商品</div>
+          <div className="text-xs text-[#5C6168]">店铺可重塑商品</div>
           <div className="text-2xl font-semibold font-mono tabular-nums text-[#1C1F23] mt-1">
             {products.length}
           </div>
@@ -307,7 +307,7 @@ export function ShopifyProductLibrary({
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D2D5D9] bg-white text-[#1C1F23] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
                         >
                           <Upload className="w-3 h-3" />
-                          <span>替换原片</span>
+                          <span>导入图片/视频</span>
                         </button>
 
                         {isPublished && product.publishedMedia && (
@@ -368,13 +368,21 @@ export function ShopifyProductLibrary({
             </div>
 
             <div className="bg-[#0B0D11] aspect-video">
-              <video
-                src={previewModalProduct.publishedMedia.videoUrl}
-                controls
-                autoPlay
-                loop
-                className="w-full h-full object-contain"
-              />
+              {previewModalProduct.publishedMedia.mediaKind === 'image' ? (
+                <img
+                  src={previewModalProduct.publishedMedia.videoUrl}
+                  alt={previewModalProduct.title}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <video
+                  src={previewModalProduct.publishedMedia.videoUrl}
+                  controls
+                  autoPlay
+                  loop
+                  className="w-full h-full object-contain"
+                />
+              )}
             </div>
 
             <div className="px-5 py-3.5 bg-[#FAFBFB] border-t border-[#E1E3E5] flex items-center justify-between gap-3">

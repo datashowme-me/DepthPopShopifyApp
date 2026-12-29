@@ -257,3 +257,117 @@ export async function renderOpticalVideo(options: ExportRenderOptions): Promise<
     }
   }
 }
+
+export interface ExportImageResult {
+  blob: Blob;
+  url: string;
+  mimeType: 'image/png';
+  extension: 'png';
+  width: number;
+  height: number;
+}
+
+export async function renderOpticalImage(options: {
+  media: MediaSource;
+  params: OpticalParams;
+  depthProfile: DepthProfile;
+  frameSec?: number;
+}): Promise<ExportImageResult> {
+  const { media, params, depthProfile, frameSec = 0 } = options;
+
+  const glCanvas = document.createElement('canvas');
+  const outCanvas = document.createElement('canvas');
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) {
+    throw new Error('无法初始化静态图合成画布。');
+  }
+
+  const engine = new DepthPopOpticalEngine(glCanvas);
+  let videoEl: HTMLVideoElement | null = null;
+
+  try {
+    let sourceElement: HTMLImageElement | HTMLVideoElement;
+
+    if (media.kind === 'upload') {
+      videoEl = document.createElement('video');
+      videoEl.src = media.url;
+      videoEl.crossOrigin = 'anonymous';
+      videoEl.playsInline = true;
+      videoEl.muted = true;
+      videoEl.preload = 'auto';
+
+      await new Promise<void>((resolve, reject) => {
+        if (!videoEl) return reject(new Error('视频初始化失败'));
+        videoEl.onloadeddata = () => resolve();
+        videoEl.onerror = () => reject(new Error('无法解码当前视频帧。'));
+      });
+
+      const targetTime = Math.min(Math.max(0, frameSec), Math.max(0, videoEl.duration - 0.1));
+      if (targetTime > 0) {
+        videoEl.currentTime = targetTime;
+        await new Promise<void>((resolve) => {
+          if (!videoEl) return resolve();
+          videoEl.onseeked = () => resolve();
+        });
+      }
+
+      const scale = Math.min(1, 2048 / videoEl.videoWidth, 2048 / videoEl.videoHeight);
+      outCanvas.width = Math.max(2, Math.round((videoEl.videoWidth * scale) / 2) * 2);
+      outCanvas.height = Math.max(2, Math.round((videoEl.videoHeight * scale) / 2) * 2);
+      sourceElement = videoEl;
+    } else {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = media.url;
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('无法加载当前商品图片，请重新导入。'));
+      });
+
+      const scale = Math.min(1, 2048 / img.naturalWidth, 2048 / img.naturalHeight);
+      outCanvas.width = Math.max(2, Math.round((img.naturalWidth * scale) / 2) * 2);
+      outCanvas.height = Math.max(2, Math.round((img.naturalHeight * scale) / 2) * 2);
+      sourceElement = img;
+    }
+
+    glCanvas.width = outCanvas.width;
+    glCanvas.height = outCanvas.height;
+
+    engine.render({
+      source: sourceElement,
+      params,
+      depthProfile,
+      splitX: 0,
+      showDepthMap: false,
+      motionOffset: { x: 0, y: 0 },
+    });
+
+    outCtx.drawImage(glCanvas, 0, 0, outCanvas.width, outCanvas.height);
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      outCanvas.toBlob(
+        (result) => {
+          if (result) resolve(result);
+          else reject(new Error('生成高清 PNG 图片失败。'));
+        },
+        'image/png'
+      );
+    });
+
+    return {
+      blob,
+      url: URL.createObjectURL(blob),
+      mimeType: 'image/png',
+      extension: 'png',
+      width: outCanvas.width,
+      height: outCanvas.height,
+    };
+  } finally {
+    engine.dispose();
+    if (videoEl) {
+      videoEl.pause();
+      videoEl.src = '';
+    }
+  }
+}
+

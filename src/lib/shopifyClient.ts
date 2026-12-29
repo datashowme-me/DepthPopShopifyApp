@@ -185,10 +185,20 @@ export async function uploadAndPublishToLiveShopify(input: {
   blob: Blob;
   filename: string;
   alt: string;
+  mediaType?: 'VIDEO' | 'IMAGE';
   onStage: (stageLabel: string, progress: number) => void;
 }): Promise<{ mediaId: string }> {
   const { sessionToken, productGid, blob, filename, alt, onStage } = input;
-  const normalizedMime = blob.type.startsWith('video/mp4') ? 'video/mp4' : 'video/webm';
+  const resolvedMediaType: 'VIDEO' | 'IMAGE' =
+    input.mediaType || (blob.type.startsWith('image/') ? 'IMAGE' : 'VIDEO');
+  const normalizedMime =
+    resolvedMediaType === 'IMAGE'
+      ? blob.type === 'image/jpeg' || blob.type === 'image/webp'
+        ? blob.type
+        : 'image/png'
+      : blob.type.startsWith('video/mp4')
+      ? 'video/mp4'
+      : 'video/webm';
 
   onStage('2/3 请求 stagedUploadsCreate 预签名凭证…', 90);
   const stageResp = await fetch('/api/shopify/staged-upload', {
@@ -214,7 +224,12 @@ export async function uploadAndPublishToLiveShopify(input: {
     parameters: { name: string; value: string }[];
   };
 
-  onStage('2/3 浏览器直传视频至 Shopify 媒体库…', 94);
+  onStage(
+    resolvedMediaType === 'IMAGE'
+      ? '2/3 浏览器直传高清静态图至 Shopify 媒体库…'
+      : '2/3 浏览器直传视频至 Shopify 媒体库…',
+    94
+  );
   const formData = new FormData();
   for (const param of parameters) {
     formData.append(param.name, param.value);
@@ -226,10 +241,17 @@ export async function uploadAndPublishToLiveShopify(input: {
     body: formData,
   });
   if (!uploadResp.ok) {
-    throw new Error(`直传视频至 Shopify 媒体存储失败 (${uploadResp.status})。`);
+    throw new Error(
+      `直传${resolvedMediaType === 'IMAGE' ? '图片' : '视频'}至 Shopify 媒体存储失败 (${uploadResp.status})。`
+    );
   }
 
-  onStage('3/3 调用 productCreateMedia 挂载至商品详情页…', 98);
+  onStage(
+    resolvedMediaType === 'IMAGE'
+      ? '3/3 调用 productCreateMedia 挂载至商品图片位…'
+      : '3/3 调用 productCreateMedia 挂载至商品详情页…',
+    98
+  );
   const attachResp = await fetch('/api/shopify/publish-media', {
     method: 'POST',
     headers: {
@@ -240,15 +262,21 @@ export async function uploadAndPublishToLiveShopify(input: {
       productId: productGid,
       resourceUrl,
       alt,
+      mediaContentType: resolvedMediaType,
     }),
   });
   const attachData = await attachResp.json();
   if (!attachResp.ok) {
-    throw new Error(attachData?.error || '挂载视频至 Shopify 商品页失败。');
+    throw new Error(
+      attachData?.error ||
+        `挂载${resolvedMediaType === 'IMAGE' ? '图片' : '视频'}至 Shopify 商品页失败。`
+    );
   }
 
   return {
-    mediaId: attachData?.media?.id || `gid://shopify/Video/${Date.now()}`,
+    mediaId:
+      attachData?.media?.id ||
+      `gid://shopify/${resolvedMediaType === 'IMAGE' ? 'MediaImage' : 'Video'}/${Date.now()}`,
   };
 }
 

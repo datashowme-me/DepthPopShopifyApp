@@ -3,6 +3,7 @@ import { SAMPLE_SCENES } from './presets';
 
 export interface PublishedProductMedia {
   videoUrl: string;
+  mediaKind?: 'video' | 'image';
   extension: string;
   preset: PresetId;
   resolution: string;

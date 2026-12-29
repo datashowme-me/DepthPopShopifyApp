@@ -359,17 +359,25 @@ export function createShopifyRouter() {
       const { shop, sessionToken } = req.shopifySession!;
       const { filename, mimeType, fileSize } = req.body ?? {};
 
-      const allowedMimes = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+      const allowedVideoMimes = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+      const allowedImageMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+      const isVideo = typeof mimeType === 'string' && allowedVideoMimes.has(mimeType);
+      const isImage = typeof mimeType === 'string' && allowedImageMimes.has(mimeType);
+      const maxBytes = isImage ? 20 * 1024 * 1024 : 200 * 1024 * 1024;
+
       if (
         typeof filename !== 'string' ||
         filename.length < 1 ||
         filename.length > 120 ||
-        !allowedMimes.has(mimeType) ||
+        (!isVideo && !isImage) ||
         typeof fileSize !== 'number' ||
+        !Number.isFinite(fileSize) ||
         fileSize < 1 ||
-        fileSize > 200 * 1024 * 1024
+        fileSize > maxBytes
       ) {
-        res.status(400).json({ error: '视频上传参数无效或超过 200MB 限制。' });
+        res.status(400).json({
+          error: isImage ? '图片上传参数无效或超过 20MB 限制。' : '视频上传参数无效或超过 200MB 限制。',
+        });
         return;
       }
 
@@ -405,7 +413,7 @@ export function createShopifyRouter() {
       }>(shop, accessToken, mutation, {
         input: [
           {
-            resource: 'VIDEO',
+            resource: isImage ? 'IMAGE' : 'VIDEO',
             filename: filename.replace(/[^a-zA-Z0-9._-]/g, '_'),
             mimeType,
             fileSize: String(Math.round(fileSize)),
@@ -439,7 +447,8 @@ export function createShopifyRouter() {
   router.post('/publish-media', requireShopifySession, async (req: AuthedShopifyRequest, res) => {
     try {
       const { shop, sessionToken } = req.shopifySession!;
-      const { productId, resourceUrl, alt } = req.body ?? {};
+      const { productId, resourceUrl, alt, mediaContentType: rawMediaType } = req.body ?? {};
+      const mediaContentType = rawMediaType === 'IMAGE' ? 'IMAGE' : 'VIDEO';
 
       if (typeof productId !== 'string' || !SHOPIFY_PRODUCT_GID_RE.test(productId)) {
         res.status(400).json({ error: '无效的 Shopify 商品 GID。' });
@@ -467,7 +476,12 @@ export function createShopifyRouter() {
         }
       `;
 
-      const safeAlt = typeof alt === 'string' ? alt.trim().slice(0, 120) : 'DepthPop Optical Remodeled Product Video';
+      const safeAlt =
+        typeof alt === 'string' && alt.trim().length > 0
+          ? alt.trim().slice(0, 120)
+          : mediaContentType === 'IMAGE'
+          ? 'DepthPop Optical Remodeled Product Image'
+          : 'DepthPop Optical Remodeled Product Video';
 
       const data = await shopifyAdminGraphQL<{
         productCreateMedia: {
@@ -479,7 +493,7 @@ export function createShopifyRouter() {
         media: [
           {
             originalSource: resourceUrl,
-            mediaContentType: 'VIDEO',
+            mediaContentType,
             alt: safeAlt,
           },
         ],

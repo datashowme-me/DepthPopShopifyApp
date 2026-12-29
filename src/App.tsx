@@ -33,7 +33,7 @@ import {
   markRenderJobFailedWithRefund,
   purchaseCreditPack,
 } from './lib/studioRepository';
-import { renderOpticalVideo } from './lib/videoExporter';
+import { renderOpticalImage, renderOpticalVideo } from './lib/videoExporter';
 import {
   CreditTransactionRecord,
   DepthProfile,
@@ -100,7 +100,7 @@ export default function App() {
 
   const renderAbortRef = useRef<AbortController | null>(null);
   const [activeRender, setActiveRender] = useState<{
-    jobType: 'preview' | 'full';
+    jobType: 'preview' | 'full' | 'image';
     progress: number;
     etaSec: number;
     stageLabel: string;
@@ -110,6 +110,7 @@ export default function App() {
     url: string;
     fileName: string;
     watermarked: boolean;
+    mediaKind?: 'video' | 'image';
     durationSec: number;
     resolution: string;
     publishedToProductTitle?: string;
@@ -339,20 +340,95 @@ export default function App() {
   const attachLocalVideoToProduct = async (targetProductId: string, file: File) => {
     setBannerNotice(null);
     const lowerName = file.name.toLowerCase();
-    const validExt = lowerName.endsWith('.mp4') || lowerName.endsWith('.mov');
-    const validType =
-      file.type === 'video/mp4' || file.type === 'video/quicktime' || validExt;
+    const isImageExt =
+      lowerName.endsWith('.jpg') ||
+      lowerName.endsWith('.jpeg') ||
+      lowerName.endsWith('.png') ||
+      lowerName.endsWith('.webp');
+    const isImageFile =
+      file.type === 'image/jpeg' ||
+      file.type === 'image/png' ||
+      file.type === 'image/webp' ||
+      isImageExt;
 
-    if (!validType) {
-      setBannerNotice({ type: 'error', text: '仅支持 .mp4 或 .mov 视频格式。' });
+    const isVideoExt = lowerName.endsWith('.mp4') || lowerName.endsWith('.mov');
+    const isVideoFile =
+      file.type === 'video/mp4' || file.type === 'video/quicktime' || isVideoExt;
+
+    if (!isVideoFile && !isImageFile) {
+      setBannerNotice({
+        type: 'error',
+        text: '支持上传 .jpg / .png / .webp 静态商品图，或 .mp4 / .mov 商品视频。',
+      });
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setBannerNotice({ type: 'error', text: '单文件大小不能超过 200MB。' });
+
+    const maxBytes = isImageFile ? 20 * 1024 * 1024 : MAX_UPLOAD_BYTES;
+    if (file.size > maxBytes) {
+      setBannerNotice({
+        type: 'error',
+        text: isImageFile ? '单张图片大小不能超过 20MB。' : '单视频文件大小不能超过 200MB。',
+      });
       return;
     }
 
     const blobUrl = URL.createObjectURL(file);
+
+    if (isImageFile) {
+      try {
+        const imgMeta = await new Promise<{ width: number; height: number }>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () =>
+            resolve({
+              width: img.naturalWidth || 1920,
+              height: img.naturalHeight || 1080,
+            });
+          img.onerror = () => reject(new Error('无法读取该静态图片，请确认文件未损坏。'));
+          img.src = blobUrl;
+        });
+
+        const scale = Math.min(1, 2048 / imgMeta.width, 2048 / imgMeta.height);
+        const outW = Math.max(2, Math.round((imgMeta.width * scale) / 2) * 2);
+        const outH = Math.max(2, Math.round((imgMeta.height * scale) / 2) * 2);
+
+        setProducts((prev) =>
+          prev.map((p) =>
+            p.id === targetProductId
+              ? {
+                  ...p,
+                  sourceKind: 'sample',
+                  sourceUrl: blobUrl,
+                  videoTitle: file.name,
+                  thumbnailUrl: blobUrl,
+                  durationSec: 8,
+                  width: outW,
+                  height: outH,
+                  resolution: `${outW}x${outH}`,
+                  fps: 30,
+                  hasAudio: false,
+                  mediaStatus: 'needs_remodel',
+                }
+              : p
+          )
+        );
+
+        setActiveProductId(targetProductId);
+        setPreviewStartSec(0);
+        setLastCompleted(null);
+        setActiveTab('studio');
+        setBannerNotice({
+          type: 'info',
+          text: `已将静态图「${file.name}」导入工作台，可直接导出高清景深静态主图或生成动态展示视频。`,
+        });
+      } catch (err) {
+        URL.revokeObjectURL(blobUrl);
+        setBannerNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '导入本地图片失败。',
+        });
+      }
+      return;
+    }
 
     try {
       const meta = await new Promise<{
@@ -689,6 +765,129 @@ export default function App() {
     }
   };
 
+  const executeStaticImagePublish = async () => {
+    setBannerNotice(null);
+    setLastCompleted(null);
+
+    const media = productToMediaSource(activeProduct);
+    const localJobId = `local_img_${Date.now()}`;
+
+    setActiveRender({
+      jobType: 'image',
+      progress: 25,
+      etaSec: 1,
+      stageLabel: '1/3 本机 WebGL2 生成高清静态景深主图 (PNG)…',
+    });
+
+    try {
+      const output = await renderOpticalImage({
+        media,
+        params,
+        depthProfile,
+        frameSec: previewStartSec,
+      });
+
+      const sessionToken = await getAppBridgeSessionTokenWithRetry(3, 150);
+      let publishedMediaGid = `gid://shopify/MediaImage/${Math.floor(41000000000 + Math.random() * 900000000)}`;
+
+      if (sessionToken && shopifyConfig?.configured && isLiveShopifyCatalog) {
+        const liveResult = await uploadAndPublishToLiveShopify({
+          sessionToken,
+          productGid: activeProduct.shopifyGid,
+          blob: output.blob,
+          filename: `${activeProduct.sku}_depthpop_hd.png`,
+          alt: `${activeProduct.title} - DepthPop Optical Product Photo`,
+          mediaType: 'IMAGE',
+          onStage: (stageLabel, progress) =>
+            setActiveRender({
+              jobType: 'image',
+              progress,
+              etaSec: progress >= 98 ? 0 : 1,
+              stageLabel,
+            }),
+        });
+        publishedMediaGid = liveResult.mediaId;
+      } else {
+        setActiveRender({
+          jobType: 'image',
+          progress: 92,
+          etaSec: 0,
+          stageLabel: '2/3 stagedUploadsCreate 直传高清主图至 Shopify…',
+        });
+        await new Promise((r) => setTimeout(r, 220));
+      }
+
+      const nowLabel = new Date().toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const resLabel = `${output.width}×${output.height}`;
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === activeProduct.id
+            ? {
+                ...p,
+                mediaStatus: 'published',
+                publishedMedia: {
+                  videoUrl: output.url,
+                  mediaKind: 'image',
+                  extension: 'png',
+                  preset: params.preset,
+                  resolution: resLabel,
+                  durationSec: 0,
+                  watermarked: false,
+                  publishedAt: nowLabel,
+                  shopifyMediaGid: publishedMediaGid,
+                },
+              }
+            : p
+        )
+      );
+
+      const jobRecord: RenderJobRecord = {
+        id: localJobId,
+        userId: user?.uid || 'local_shopify_merchant',
+        fileName: `[${activeProduct.sku}] ${activeProduct.title} (静态高清主图)`,
+        jobType: 'full',
+        status: 'completed',
+        durationSec: 0,
+        resolution: resLabel,
+        preset: params.preset,
+        focusDistance: params.focusDistance,
+        bokehStrength: params.bokehStrength,
+        bgDimming: params.bgDimming,
+        rimBoost: params.rimBoost,
+        creditsCost: 0,
+        watermarked: false,
+        createdAt: new Date(),
+        localDownloadUrl: output.url,
+        localFileExtension: 'png',
+      };
+      setJobs((prev) => [jobRecord, ...prev]);
+
+      setLastCompleted({
+        url: output.url,
+        fileName: `${activeProduct.sku}_depthpop_hd.png`,
+        watermarked: false,
+        mediaKind: 'image',
+        durationSec: 0,
+        resolution: resLabel,
+        publishedToProductTitle: activeProduct.title,
+      });
+
+      setBannerNotice({
+        type: 'success',
+        text: `「${activeProduct.title}」高清景深静态主图 (${resLabel} PNG) 已生成并发布回 Shopify 商品媒体位。`,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '静态主图导出或发布失败。';
+      setBannerNotice({ type: 'error', text: reason });
+    } finally {
+      setActiveRender(null);
+    }
+  };
+
   const handleActivateShopifyPlan = async (plan: ShopifyBillingPlan) => {
     if (isEmbeddedShopify) {
       if (plan.id !== 'pro' && plan.id !== 'plus') return;
@@ -978,6 +1177,7 @@ export default function App() {
                   }
                   onStartPreviewRender={() => executeLocalRender('preview')}
                   onStartPublishToShopify={() => executeLocalRender('full')}
+                  onStartPublishImageToShopify={executeStaticImagePublish}
                   onCancelRender={() => renderAbortRef.current?.abort()}
                   activeRender={activeRender}
                   lastCompleted={lastCompleted}

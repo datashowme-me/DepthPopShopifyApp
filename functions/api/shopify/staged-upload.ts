@@ -7,7 +7,8 @@ import {
   verifyShopifySessionToken,
 } from '../../lib/shopifyEdge.ts';
 
-const ALLOWED_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
 const STAGED_UPLOAD_MUTATION = `#graphql
   mutation DepthPopStagedUpload($input: [StagedUploadInput!]!) {
@@ -52,18 +53,24 @@ export async function onRequestPost(context: PagesContext<Env>): Promise<Respons
     const mimeType = body?.mimeType;
     const fileSize = body?.fileSize;
 
+    const isVideo = typeof mimeType === 'string' && ALLOWED_VIDEO_MIMES.has(mimeType);
+    const isImage = typeof mimeType === 'string' && ALLOWED_IMAGE_MIMES.has(mimeType);
+    const maxBytes = isImage ? 20 * 1024 * 1024 : 200 * 1024 * 1024;
+
     if (
       typeof filename !== 'string' ||
       filename.length < 1 ||
       filename.length > 120 ||
-      typeof mimeType !== 'string' ||
-      !ALLOWED_MIMES.has(mimeType) ||
+      (!isVideo && !isImage) ||
       typeof fileSize !== 'number' ||
       !Number.isFinite(fileSize) ||
       fileSize < 1 ||
-      fileSize > 200 * 1024 * 1024
+      fileSize > maxBytes
     ) {
-      return jsonResponse({ error: '视频上传参数无效或超过 200MB 限制。' }, 400);
+      return jsonResponse(
+        { error: isImage ? '图片上传参数无效或超过 20MB 限制。' : '视频上传参数无效或超过 200MB 限制。' },
+        400
+      );
     }
 
     const accessToken = await exchangeForAdminToken(session.shop, session.sessionToken, env);
@@ -79,7 +86,7 @@ export async function onRequestPost(context: PagesContext<Env>): Promise<Respons
     }>(session.shop, accessToken, STAGED_UPLOAD_MUTATION, {
       input: [
         {
-          resource: 'VIDEO',
+          resource: isImage ? 'IMAGE' : 'VIDEO',
           filename: filename.replace(/[^a-zA-Z0-9._-]/g, '_'),
           mimeType,
           fileSize: String(Math.round(fileSize)),
