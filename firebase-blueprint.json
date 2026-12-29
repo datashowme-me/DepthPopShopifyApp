@@ -1,0 +1,201 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated creator account with Credits balance, plan tier, and daily preview quota.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "creditsBalance": {
+          "type": "integer",
+          "description": "Remaining rendering Credits (1 second = 1 Credit)."
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["free", "pro"]
+        },
+        "dailyPreviewsUsed": {
+          "type": "integer"
+        },
+        "dailyPreviewDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "creditsBalance",
+        "planTier",
+        "dailyPreviewsUsed",
+        "dailyPreviewDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RenderJob": {
+      "title": "RenderJob",
+      "description": "Optical video remodeling job record with parameters, billing cost, and status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "jobType": {
+          "type": "string",
+          "enum": ["preview", "full"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "processing", "completed", "failed"]
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "resolution": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["clean_studio", "cinematic_warm", "macro_focus", "custom"]
+        },
+        "focusDistance": {
+          "type": "number"
+        },
+        "bokehStrength": {
+          "type": "number"
+        },
+        "bgDimming": {
+          "type": "number"
+        },
+        "rimBoost": {
+          "type": "number"
+        },
+        "creditsCost": {
+          "type": "integer"
+        },
+        "watermarked": {
+          "type": "boolean"
+        },
+        "errorMsg": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "fileName",
+        "jobType",
+        "status",
+        "durationSec",
+        "resolution",
+        "preset",
+        "focusDistance",
+        "bokehStrength",
+        "bgDimming",
+        "rimBoost",
+        "creditsCost",
+        "watermarked",
+        "createdAt"
+      ]
+    },
+    "CreditTransaction": {
+      "title": "CreditTransaction",
+      "description": "Credits purchase or automatic failure refund ledger record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "packName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "creditsAdded": {
+          "type": "integer"
+        },
+        "amountUsd": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "refunded"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "packName",
+        "creditsAdded",
+        "amountUsd",
+        "status",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private creator account profile containing email, Credits balance, and daily preview quota."
+    },
+    "/render_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/RenderJob" },
+      "description": "User-owned optical preview and full render jobs with immutable terminal states."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CreditTransaction" },
+      "description": "Immutable Credits purchase and auto-refund transaction history."
+    }
+  }
+}

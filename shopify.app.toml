@@ -1,0 +1,35 @@
+# DepthPop for Shopify — Public Shopify App Store Configuration (Managed Installation)
+# Deploy via: shopify app deploy
+
+client_id = "eb712dd5f091c1a1219f64fd78b3e16c"
+name = "DepthPop Studio"
+application_url = "https://your-production-domain.example.com"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = true
+
+[webhooks]
+api_version = "2025-10"
+
+  # Mandatory GDPR & Privacy Compliance Webhooks (Required for Public App Store Review)
+  [[webhooks.subscriptions]]
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
+  uri = "/api/shopify/webhooks"
+
+  # App Lifecycle Webhook
+  [[webhooks.subscriptions]]
+  topics = [ "app/uninstalled" ]
+  uri = "/api/shopify/webhooks"
+
+[access_scopes]
+# Minimal scopes strictly required to read product catalog and attach remodeled product videos
+scopes = "read_products,write_products"
+
+[auth]
+redirect_urls = [
+  "https://your-production-domain.example.com/api/auth/callback"
+]
+
+[pos]
+embedded = false

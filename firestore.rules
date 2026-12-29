@@ -1,0 +1,270 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'creditsBalance',
+          'planTier',
+          'dailyPreviewsUsed',
+          'dailyPreviewDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'creditsBalance',
+          'planTier',
+          'dailyPreviewsUsed',
+          'dailyPreviewDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.creditsBalance is int && data.creditsBalance >= 0 && data.creditsBalance <= 100000
+        && data.planTier in ['free', 'pro']
+        && data.dailyPreviewsUsed is int && data.dailyPreviewsUsed >= 0 && data.dailyPreviewsUsed <= 500
+        && data.dailyPreviewDate is string && data.dailyPreviewDate.size() == 10 && data.dailyPreviewDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRenderJob(data) {
+      return data.keys().hasAll([
+          'userId',
+          'fileName',
+          'jobType',
+          'status',
+          'durationSec',
+          'resolution',
+          'preset',
+          'focusDistance',
+          'bokehStrength',
+          'bgDimming',
+          'rimBoost',
+          'creditsCost',
+          'watermarked',
+          'errorMsg',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'fileName',
+          'jobType',
+          'status',
+          'durationSec',
+          'resolution',
+          'preset',
+          'focusDistance',
+          'bokehStrength',
+          'bgDimming',
+          'rimBoost',
+          'creditsCost',
+          'watermarked',
+          'errorMsg',
+          'createdAt',
+          'completedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120
+        && data.jobType in ['preview', 'full']
+        && data.status in ['queued', 'processing', 'completed', 'failed']
+        && data.durationSec is number && data.durationSec >= 1 && data.durationSec <= 60
+        && data.resolution is string && data.resolution.size() >= 3 && data.resolution.size() <= 32
+        && data.preset in ['clean_studio', 'cinematic_warm', 'macro_focus', 'custom']
+        && data.focusDistance is number && data.focusDistance >= 0.3 && data.focusDistance <= 3.0
+        && data.bokehStrength is number && data.bokehStrength >= 0 && data.bokehStrength <= 100
+        && data.bgDimming is number && data.bgDimming >= 0 && data.bgDimming <= 60
+        && data.rimBoost is number && data.rimBoost >= 0 && data.rimBoost <= 100
+        && data.creditsCost is int && data.creditsCost >= 0 && data.creditsCost <= 60
+        && data.watermarked is bool
+        && data.errorMsg is string && data.errorMsg.size() <= 200
+        && data.createdAt is timestamp
+        && (!('completedAt' in data) || data.completedAt is timestamp);
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'userId',
+          'packName',
+          'creditsAdded',
+          'amountUsd',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'packName',
+          'creditsAdded',
+          'amountUsd',
+          'status',
+          'createdAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.packName is string && data.packName.size() >= 1 && data.packName.size() <= 60
+        && data.creditsAdded is int && data.creditsAdded >= 1 && data.creditsAdded <= 1000
+        && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 500
+        && data.status in ['completed', 'refunded']
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated, Owner Only) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow delete: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().creditsBalance == 15
+        && incoming().planTier == 'free'
+        && incoming().dailyPreviewsUsed == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Record daily preview usage
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['dailyPreviewsUsed', 'dailyPreviewDate', 'updatedAt'])
+            && (
+              (incoming().dailyPreviewDate == existing().dailyPreviewDate && incoming().dailyPreviewsUsed == existing().dailyPreviewsUsed + 1)
+              || (incoming().dailyPreviewDate != existing().dailyPreviewDate && incoming().dailyPreviewsUsed == 1)
+            )
+          )
+          // Action 2: Deduct credits for full render job or refund failed render
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['creditsBalance', 'updatedAt'])
+            && incoming().creditsBalance <= existing().creditsBalance + 60
+          )
+          // Action 3: Purchase verified credit pack (60, 300, or 1000 Credits)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['creditsBalance', 'planTier', 'updatedAt'])
+            && incoming().planTier == 'pro'
+            && (
+              incoming().creditsBalance == existing().creditsBalance + 60
+              || incoming().creditsBalance == existing().creditsBalance + 300
+              || incoming().creditsBalance == existing().creditsBalance + 1000
+            )
+          )
+        );
+    }
+
+    // --- Collection: /render_jobs/{jobId} ---
+    match /render_jobs/{jobId} {
+      allow get: if isSignedIn()
+        && isValidId(jobId)
+        && existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      allow delete: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(jobId)
+        && isValidRenderJob(incoming())
+        && incoming().status == 'processing'
+        && incoming().errorMsg == ''
+        && !('completedAt' in incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidId(jobId)
+        && isValidRenderJob(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().fileName == existing().fileName
+        && incoming().jobType == existing().jobType
+        && incoming().creditsCost == existing().creditsCost
+        && incoming().watermarked == existing().watermarked
+        && incoming().createdAt == existing().createdAt
+        && existing().status != 'completed'
+        && existing().status != 'failed'
+        && (
+          // Action 1: Complete render job
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAt'])
+            && incoming().status == 'completed'
+            && incoming().completedAt == request.time
+          )
+          // Action 2: Mark render job failed with error message
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'errorMsg', 'completedAt'])
+            && incoming().status == 'failed'
+            && incoming().completedAt == request.time
+          )
+        );
+    }
+
+    // --- Collection: /transactions/{txId} (Immutable Append-Only Ledger) ---
+    match /transactions/{txId} {
+      allow get: if isSignedIn()
+        && isValidId(txId)
+        && existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(txId)
+        && isValidTransaction(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update, delete: if false;
+    }
+  }
+}

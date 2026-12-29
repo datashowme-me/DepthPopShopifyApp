@@ -1,0 +1,6 @@
+{
+  "name": "DepthPop Studio",
+  "description": "面向 DTC 电商与 UGC 创作者的 AI 光学视频重塑工作台：真实大光圈散景、物理景深锁定、背景压暗降噪与主体轮廓提亮。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
